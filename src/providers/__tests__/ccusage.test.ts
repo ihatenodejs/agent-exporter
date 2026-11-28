@@ -527,6 +527,55 @@ describe('CCUsage utilities', () => {
     expect(usageEntries).toHaveLength(1);
     expect(usageEntries[0].provider).toBe('validProvider');
   });
+
+  it('maps period-only daily rows to date and falls back to model provider for unrecognized group pricing', () => {
+    const exportData = {
+      customGroup: {
+        daily: [
+          {
+            period: '2025-05-01',
+            inputTokens: 1_000_000,
+            outputTokens: 0,
+            cacheCreationTokens: 0,
+            cacheReadTokens: 0,
+            totalTokens: 1_000_000,
+            totalCost: 0,
+            modelsUsed: ['mimo-v2.5'],
+            modelBreakdowns: [
+              {
+                modelName: 'mimo-v2.5',
+                inputTokens: 1_000_000,
+                outputTokens: 0,
+                cacheCreationTokens: 0,
+                cacheReadTokens: 0,
+                cost: 0,
+              },
+            ],
+          },
+        ],
+      },
+    };
+
+    const parsed = CCUsageExportSchema.parse(exportData);
+    const messages = convertCcUsageExportToMessages(parsed);
+
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatchObject({
+      date: '2025-05-01',
+      provider: 'customGroup',
+      model: 'mimo-v2.5',
+      cost: 0.14,
+    });
+
+    const usageEntries = convertCcUsageExportToUsageEntries(parsed);
+    expect(usageEntries).toHaveLength(1);
+    expect(usageEntries[0]).toMatchObject({
+      date: '2025-05-01',
+      provider: 'customGroup',
+      model: 'mimo-v2.5',
+      totalCost: 0.14,
+    });
+  });
 });
 
 describe('CCUsageAdapter', () => {

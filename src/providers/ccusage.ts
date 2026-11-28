@@ -20,17 +20,26 @@ export const CCUsageModelBreakdownSchema = z.object({
   cost: z.number(),
 });
 
-export const CCUsageDailySchema = z.object({
-  date: z.string(),
-  inputTokens: z.number(),
-  outputTokens: z.number(),
-  cacheCreationTokens: z.number(),
-  cacheReadTokens: z.number(),
-  totalTokens: z.number(),
-  totalCost: z.number(),
-  modelsUsed: z.array(z.string()),
-  modelBreakdowns: z.array(CCUsageModelBreakdownSchema),
-});
+export const CCUsageDailySchema = z
+  .object({
+    date: z.string().min(1).optional(),
+    period: z.string().min(1).optional(),
+    inputTokens: z.number(),
+    outputTokens: z.number(),
+    cacheCreationTokens: z.number(),
+    cacheReadTokens: z.number(),
+    totalTokens: z.number(),
+    totalCost: z.number(),
+    modelsUsed: z.array(z.string()),
+    modelBreakdowns: z.array(CCUsageModelBreakdownSchema),
+  })
+  .refine((entry) => Boolean(entry.date ?? entry.period), {
+    error: 'Daily entry must include either date or period',
+  })
+  .transform(({date, period, ...rest}) => ({
+    ...rest,
+    date: date ?? period ?? '',
+  }));
 
 export const CCUsageTotalsSchema = z.object({
   inputTokens: z.number(),
@@ -121,6 +130,39 @@ function collectDailyEntries(
   return dailyEntries;
 }
 
+const RECOGNIZED_PRICING_PROVIDERS = new Set([
+  'anthropic',
+  'openai',
+  'google',
+  'qwen',
+  'zhipu',
+  'mistral',
+  'meta',
+  'cohere',
+  'codex',
+  'xai',
+  'deepseek',
+  'groq',
+  'bedrock',
+  'vertex_ai',
+  'openrouter',
+  'together_ai',
+  'fireworks_ai',
+]);
+
+function resolvePricingProvider(
+  groupProvider: string | undefined,
+  modelName: string,
+): string {
+  if (
+    groupProvider &&
+    RECOGNIZED_PRICING_PROVIDERS.has(groupProvider.toLowerCase())
+  ) {
+    return groupProvider;
+  }
+  return detectProviderFromModel(modelName);
+}
+
 /**
  * Calculates cost with fallback - uses provided cost if > 0, otherwise calculates it
  */
@@ -158,6 +200,10 @@ export const convertCcUsageExportToMessages = (
 
       const provider =
         groupProvider ?? detectProviderFromModel(breakdown.modelName);
+      const pricingProvider = resolvePricingProvider(
+        groupProvider,
+        breakdown.modelName,
+      );
       const messageId =
         groupProvider !== undefined
           ? `ccusage-grouped:${JSON.stringify([groupProvider, dailyEntry.date, breakdown.modelName, i])}`
@@ -175,7 +221,7 @@ export const convertCcUsageExportToMessages = (
         breakdown.outputTokens,
         breakdown.cacheCreationTokens,
         breakdown.cacheReadTokens,
-        provider,
+        pricingProvider,
       );
 
       unifiedMessages.push({
@@ -209,6 +255,10 @@ export const convertCcUsageExportToUsageEntries = (
     for (const breakdown of breakdowns) {
       const provider =
         groupProvider ?? detectProviderFromModel(breakdown.modelName);
+      const pricingProvider = resolvePricingProvider(
+        groupProvider,
+        breakdown.modelName,
+      );
 
       const cost = calculateCostOrUseFallback(
         breakdown.cost,
@@ -217,7 +267,7 @@ export const convertCcUsageExportToUsageEntries = (
         breakdown.outputTokens,
         breakdown.cacheCreationTokens,
         breakdown.cacheReadTokens,
-        provider,
+        pricingProvider,
       );
 
       usageEntries.push({
