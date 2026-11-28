@@ -13,12 +13,6 @@ agent-exporter sync
 # Sync from CCUsage (Claude Code)
 agent-exporter sync --provider ccusage
 
-# Sync from Antigravity
-agent-exporter sync --provider antigravity
-
-# Sync from Qwen
-agent-exporter sync --provider qwen
-
 # Sync from Codex
 agent-exporter sync --provider codex
 
@@ -70,7 +64,7 @@ This will:
 
 Options:
 
-- `-p, --provider <provider>` - Provider to sync (opencode, ccusage, codex, antigravity, oh-my-pi, qwen, or all) (default: all)
+- `-p, --provider <provider>` - Provider to sync (opencode, ccusage, codex, oh-my-pi, or all) (default: all)
 - `-d, --db <path>` - Custom database path
 
 ### View Statistics

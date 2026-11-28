@@ -26,24 +26,11 @@
 - Preserves `ccusage` cost estimates (including speed tiers) with pricing fallback
 - Note: Do not enable both `ccusage` and `codex` harnesses together if `ccusage` already includes Codex in its unified report, as this will double-count Codex usage
 
-### Antigravity Provider
-
-- Reads local per-conversation SQLite databases from `~/.gemini/antigravity-cli/conversations/`
-- Imports invocation-level input, output, cache-read, and cache-write token data
-- Estimates API-equivalent cost when model pricing is available
-
 ### Oh My Pi Provider
 
 - Reads local Oh My Pi session usage data
 - Includes input, output, reasoning, cache-read, and cache-write token data
 - Preserves recorded costs when available and otherwise uses the bundled catalog
-
-### Qwen Provider
-
-- Fetches usage data from Alibaba's Qwen models
-- Supports Qwen model family including Qwen-Max, Qwen-Plus, etc.
-- Includes comprehensive token tracking
-- Requires API access to be configured
 
 ## Provider Data Types
 
@@ -156,8 +143,6 @@ After implementing your adapter, update the CLI integration in `src/cli.ts`:
 ```typescript
 const HARNESS_NAMES = [
   'opencode',
-  'qwen',
-  'antigravity',
   'ccusage',
   'codex',
   'oh-my-pi',
@@ -170,8 +155,6 @@ const HARNESS_NAMES = [
 ```typescript
 const createProviderAdapter: Record<HarnessName, () => ProviderAdapter> = {
   opencode: () => new OpenCodeAdapter(),
-  qwen: () => new QwenAdapter(),
-  antigravity: () => new AntigravityAdapter(),
   ccusage: () => new CCUsageAdapter(),
   codex: () => new CodexAdapter(),
   'oh-my-pi': () => new OhMyPiAdapter(),

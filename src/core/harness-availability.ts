@@ -37,14 +37,10 @@ export const isHarnessInstalled = (
   hasCodexData: () => boolean = hasCodexDataDirectory,
 ): boolean => {
   switch (harness) {
-    case 'qwen':
-      return Boolean(find('qwen'));
     case 'opencode':
       return Boolean(find('opencode'));
     case 'oh-my-pi':
       return Boolean(find('omp'));
-    case 'antigravity':
-      return Boolean(find('agy'));
     case 'ccusage':
       return resolveCCUsageCommand(find) !== undefined;
     case 'codex':
