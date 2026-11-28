@@ -209,10 +209,6 @@ describe('Dashboard charts', () => {
 
     expect(tokensLine).toBeDefined();
     expect(modelsLine).toBe(tokensLine);
-    const leftPanelWidth = Math.floor((119 - 2 - 1) / 2);
-    expect(tokensLine?.indexOf('Tokens')).toBe(
-      1 + Math.floor((leftPanelWidth - 'Tokens'.length) / 2),
-    );
     expect(findChartTitleLine(output, 'Providers')).toBeUndefined();
   });
 
@@ -348,5 +344,45 @@ describe('Dashboard charts', () => {
     expect(output).toContain('Agent Exporter');
     expect(output).not.toContain('Terminal too small');
     expect(lines.every((line) => Bun.stringWidth(line) <= 72)).toBe(true);
+  });
+
+  it('aligns Tokens, Providers, and Models pie charts under their wide-layout columns', async () => {
+    const summary = createUsageSummary({
+      providerRows: [
+        createUsageRow('anthropic', 0.7, 100),
+        createUsageRow('codex', 0.3, 100),
+      ],
+      modelRows: [
+        createUsageRow('model-a', 0.6, 100),
+        createUsageRow('model-b', 0.4, 100),
+      ],
+    });
+    const output = await renderDashboard(summary, 180, 50, true);
+    const lines = output.split('\n');
+    const tableHeadingLine = lines.find(
+      (line) =>
+        line.includes('▸ Quick Stats') &&
+        line.includes('▸ Top Providers') &&
+        line.includes('▸ Top Models'),
+    );
+    const chartTitleLine = lines.find(
+      (line) =>
+        line.includes('Tokens') &&
+        line.includes('Providers') &&
+        line.includes('Models') &&
+        !line.includes('▸'),
+    );
+
+    expect(tableHeadingLine).toBeDefined();
+    expect(chartTitleLine).toBeDefined();
+    expect(chartTitleLine?.indexOf('Tokens')).toBe(
+      (tableHeadingLine?.indexOf('▸ Quick Stats') ?? 0) + 18,
+    );
+    expect(chartTitleLine?.indexOf('Providers')).toBe(
+      (tableHeadingLine?.indexOf('▸ Top Providers') ?? 0) + 18,
+    );
+    expect(chartTitleLine?.indexOf('Models')).toBe(
+      (tableHeadingLine?.indexOf('▸ Top Models') ?? 0) + 18,
+    );
   });
 });

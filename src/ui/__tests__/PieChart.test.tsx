@@ -265,4 +265,26 @@ describe('PieChart', () => {
     expect(visible).toContain('■ Input 70% 1.4M');
     expect(visible).toContain('■ Output 30% 600K');
   });
+
+  it('left-aligns title and chart content when align is left', () => {
+    const output = renderToString(
+      <PieChart
+        width={60}
+        title="Tokens"
+        align="left"
+        slices={[
+          {label: 'Input', value: 75},
+          {label: 'Output', value: 25},
+        ]}
+        showLegend
+        showPercentages
+      />,
+      {columns: 60},
+    );
+    const lines = visibleLines(output);
+
+    expect(lines[0]?.indexOf('Tokens')).toBe(lines[1]?.indexOf('■ Input'));
+    // Row 4 is the equator of the 16-row (8-line) pie where the circle reaches x = 0.
+    expect(lines[4]?.trimStart().length).toBe(lines[4]?.length);
+  });
 });

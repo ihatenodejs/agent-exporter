@@ -521,6 +521,16 @@ export const Dashboard = ({
   const showTokenChart = tokenChartSlices.some((slice) => slice.value > 0);
   const showProviderChart = summary.providerRows.length >= 2;
   const chartContentWidth = Math.max(1, terminalWidth - 2);
+  const wideAvailableWidth = Math.max(3, chartContentWidth - miniTableGap * 2);
+  const wideQuickStatsWidth = Math.floor(wideAvailableWidth * 0.3);
+  const wideProvidersWidth = Math.floor(wideAvailableWidth * 0.35);
+  const wideModelsWidth =
+    wideAvailableWidth - wideQuickStatsWidth - wideProvidersWidth;
+  const wideColumnWidths = [
+    wideQuickStatsWidth,
+    wideProvidersWidth,
+    wideModelsWidth,
+  ];
   const maxChartsPerRow = isWideLayout || isGridLayout ? 3 : 2;
   const visibleCharts = [
     ...(showTokenChart
@@ -579,17 +589,18 @@ export const Dashboard = ({
     miniTablesContent = (
       <Box
         flexDirection="row"
+        width={chartContentWidth}
         marginBottom={1}
       >
         {miniTableSections.map((section, index) => (
           <Box
             key={section.key}
             flexDirection="column"
-            flexGrow={1}
+            flexShrink={0}
             marginRight={
               index < miniTableSections.length - 1 ? miniTableGap : 0
             }
-            width={section.rowWidth}
+            width={wideColumnWidths[index]}
           >
             {section.title ? (
               <Text
@@ -795,56 +806,118 @@ export const Dashboard = ({
       {miniTablesContent}
 
       {/* Usage & Cost Charts */}
-      <Box
-        flexDirection="column"
-        width={chartContentWidth}
-        marginBottom={1}
-        overflow="hidden"
-      >
-        {chartRows.map((rowCharts, rowIndex) => {
-          const rowGapTotal = miniTableGap * (rowCharts.length - 1);
-          const availableWidth = Math.max(
-            rowCharts.length,
-            chartContentWidth - rowGapTotal,
-          );
-          const baseChartWidth = Math.floor(availableWidth / rowCharts.length);
+      {isWideLayout ? (
+        <Box
+          flexDirection="row"
+          width={chartContentWidth}
+          marginBottom={1}
+          overflow="hidden"
+        >
+          <Box
+            width={wideQuickStatsWidth}
+            flexShrink={0}
+            marginRight={miniTableGap}
+            overflow="hidden"
+          >
+            {showTokenChart ? (
+              <PieChart
+                slices={tokenChartSlices}
+                width={wideQuickStatsWidth}
+                title="Tokens"
+                align="left"
+                showLegend
+                showPercentages
+              />
+            ) : null}
+          </Box>
+          <Box
+            width={wideProvidersWidth}
+            flexShrink={0}
+            marginRight={miniTableGap}
+            overflow="hidden"
+          >
+            {showProviderChart ? (
+              <PieChart
+                slices={providerChartSlices}
+                width={wideProvidersWidth}
+                title="Providers"
+                align="left"
+                showLegend
+                showPercentages
+              />
+            ) : null}
+          </Box>
+          <Box
+            width={wideModelsWidth}
+            flexShrink={0}
+            overflow="hidden"
+          >
+            <PieChart
+              slices={modelChartSlices}
+              width={wideModelsWidth}
+              title="Models"
+              align="left"
+              showLegend
+              showPercentages
+            />
+          </Box>
+        </Box>
+      ) : (
+        <Box
+          flexDirection="column"
+          width={chartContentWidth}
+          marginBottom={1}
+          overflow="hidden"
+        >
+          {chartRows.map((rowCharts, rowIndex) => {
+            const rowGapTotal = miniTableGap * (rowCharts.length - 1);
+            const availableWidth = Math.max(
+              rowCharts.length,
+              chartContentWidth - rowGapTotal,
+            );
+            const baseChartWidth = Math.floor(
+              availableWidth / rowCharts.length,
+            );
 
-          return (
-            <Box
-              key={`chart-row-${rowIndex}`}
-              flexDirection="row"
-              width={chartContentWidth}
-              marginBottom={rowIndex < chartRows.length - 1 ? miniTableGap : 0}
-              overflow="hidden"
-            >
-              {rowCharts.map((chart, chartIndex) => {
-                const isLastInRow = chartIndex === rowCharts.length - 1;
-                const chartWidth = isLastInRow
-                  ? availableWidth - baseChartWidth * (rowCharts.length - 1)
-                  : baseChartWidth;
+            return (
+              <Box
+                key={`chart-row-${rowIndex}`}
+                flexDirection="row"
+                width={chartContentWidth}
+                marginBottom={
+                  rowIndex < chartRows.length - 1 ? miniTableGap : 0
+                }
+                overflow="hidden"
+              >
+                {rowCharts.map((chart, chartIndex) => {
+                  const isLastInRow = chartIndex === rowCharts.length - 1;
+                  const chartWidth = isLastInRow
+                    ? availableWidth - baseChartWidth * (rowCharts.length - 1)
+                    : baseChartWidth;
 
-                return (
-                  <Box
-                    key={chart.key}
-                    width={chartWidth}
-                    flexShrink={0}
-                    marginRight={isLastInRow ? 0 : miniTableGap}
-                    overflow="hidden"
-                  >
-                    <PieChart
-                      slices={chart.slices}
+                  return (
+                    <Box
+                      key={chart.key}
                       width={chartWidth}
-                      title={chart.title}
-                      showLegend
-                      showPercentages
-                    />
-                  </Box>
-                );
-              })}
-            </Box>
-          );
-        })}
-      </Box>
+                      flexShrink={0}
+                      marginRight={isLastInRow ? 0 : miniTableGap}
+                      overflow="hidden"
+                    >
+                      <PieChart
+                        slices={chart.slices}
+                        width={chartWidth}
+                        title={chart.title}
+                        showLegend
+                        showPercentages
+                      />
+                    </Box>
+                  );
+                })}
+              </Box>
+            );
+          })}
+        </Box>
+      )}
 
       {!hasUsage ? (
         <Box marginTop={1}>
