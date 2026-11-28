@@ -21,7 +21,7 @@ As I do not use all of these harnesses, I cannot maintain all of them at once. P
 ### Legacy Support
 
 - Claude Code (via `ccusage`)
-- Codex (via `@ccusage/codex`)
+- Codex (via `ccusage codex`)
 - Qwen CLI (likely broken)
 
 ## License

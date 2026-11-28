@@ -19,12 +19,12 @@
 
 ### Codex Provider
 
-- Requires `@ccusage/codex` package to be available via bunx
-- Reads data directly from Codex's usage tracking
+- Requires `ccusage` CLI (or `bunx` to run `ccusage`) to be available in PATH
+- Reads data via `ccusage codex daily --json` from Codex's local session logs
 - Supports all Codex models including GPT-5, GPT-5-Codex, etc.
 - Includes reasoning tokens and cached input tokens
-- Provides accurate costs directly from Codex
-- No additional configuration needed if you're already using Codex
+- Preserves `ccusage` cost estimates (including speed tiers) with pricing fallback
+- Note: Do not enable both `ccusage` and `codex` harnesses together if `ccusage` already includes Codex in its unified report, as this will double-count Codex usage
 
 ### Antigravity Provider
 

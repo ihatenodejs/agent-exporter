@@ -116,8 +116,15 @@ export function calculateOhMyPiCatalogCost(
   );
 }
 
-const getPricingProviderId = (providerId?: string): string | undefined =>
-  providerId === 'oh-my-pi' ? undefined : providerId;
+const getPricingProviderId = (providerId?: string): string | undefined => {
+  if (providerId === 'oh-my-pi') {
+    return undefined;
+  }
+  if (providerId === 'codex') {
+    return 'openai';
+  }
+  return providerId;
+};
 
 export function calculateCost(
   model: string,

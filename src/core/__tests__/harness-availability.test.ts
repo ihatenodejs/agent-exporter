@@ -34,12 +34,29 @@ describe('harness availability', () => {
     expect(isHarnessInstalled('ccusage', executableFinder())).toBe(false);
   });
 
-  it('requires bunx for the Codex harness', () => {
-    expect(isHarnessInstalled('codex', executableFinder('ccusage'))).toBe(
+  it('requires ccusage or bunx plus Codex presence for the Codex harness', () => {
+    expect(
+      isHarnessInstalled('codex', executableFinder('ccusage'), () => false),
+    ).toBe(false);
+    expect(
+      isHarnessInstalled('codex', executableFinder('bunx'), () => false),
+    ).toBe(false);
+    expect(
+      isHarnessInstalled('codex', executableFinder('codex'), () => true),
+    ).toBe(false);
+    expect(
+      isHarnessInstalled(
+        'codex',
+        executableFinder('ccusage', 'codex'),
+        () => false,
+      ),
+    ).toBe(true);
+    expect(
+      isHarnessInstalled('codex', executableFinder('bunx'), () => true),
+    ).toBe(true);
+    expect(isHarnessInstalled('codex', executableFinder(), () => false)).toBe(
       false,
     );
-    expect(isHarnessInstalled('codex', executableFinder('bunx'))).toBe(true);
-    expect(isHarnessInstalled('codex', executableFinder())).toBe(false);
   });
 
   it('prefers the installed ccusage executable over bunx', () => {
