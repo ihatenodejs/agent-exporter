@@ -14,10 +14,12 @@ import type {z} from 'zod';
 export async function spawnCommandAndParseJson<T>(
   command: string[],
   schema: z.ZodType<T>,
+  options?: {env?: Record<string, string | undefined>},
 ): Promise<T> {
   const proc = Bun.spawn(command, {
     stdout: 'pipe',
     stderr: 'pipe',
+    ...(options?.env ? {env: {...process.env, ...options.env}} : undefined),
   });
 
   const output = await new Response(proc.stdout).text();

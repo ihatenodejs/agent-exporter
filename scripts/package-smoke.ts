@@ -58,19 +58,8 @@ async function runCommand(
       executable === 'npm' ||
       executable === 'npm.cmd')
   ) {
-    const fullCmd = [executable, ...args]
-      .map((arg) => {
-        if (arg.length === 0) {
-          return '""';
-        }
-        if (/[\s"^&|<>()%!]/.test(arg)) {
-          return `"${arg.replaceAll('"', '""')}"`;
-        }
-        return arg;
-      })
-      .join(' ');
     executable = process.env.COMSPEC ?? 'cmd.exe';
-    args = ['/d', '/s', '/c', `"${fullCmd}"`];
+    args = ['/d', '/s', '/c', ...cmd];
   }
 
   const child = Bun.spawn([executable, ...args], {
