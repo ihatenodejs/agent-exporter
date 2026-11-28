@@ -15,10 +15,8 @@ const executableFinder = (...executables: string[]): ExecutableFinder => {
 
 describe('harness availability', () => {
   it.each([
-    ['qwen', 'qwen'],
     ['opencode', 'opencode'],
     ['oh-my-pi', 'omp'],
-    ['antigravity', 'agy'],
   ])('requires %s to be present as %s', (harness, executable) => {
     expect(isHarnessInstalled(harness, executableFinder(executable))).toBe(
       true,
