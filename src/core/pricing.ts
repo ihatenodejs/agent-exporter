@@ -319,36 +319,31 @@ export function calculateCost(
   ).totalCost;
 }
 
-export function calculateDetailedCost(
+interface ResolvedModelPricing {
+  pricing: ModelPricing;
+  providerName?: string;
+  modelName: string;
+  source: 'litellm' | 'fallback';
+}
+
+const resolveModelPricing = (
   model: string,
-  inputTokens: number,
-  outputTokens: number,
-  cacheCreationTokens: number,
-  cacheReadTokens: number,
   providerId?: string,
-): CalculatedCost {
+): ResolvedModelPricing | null => {
   if (!model || model.trim() === '') {
-    return {
-      inputCost: 0,
-      outputCost: 0,
-      cacheWriteCost: 0,
-      cacheReadCost: 0,
-      totalCost: 0,
-      source: 'none',
-    };
+    return null;
   }
 
   const cached =
     litellmPricingCache.get(model) ?? litellmPricingCache.get(model.trim());
   if (cached) {
     return {
-      ...computeCostBreakdown(
-        cached,
-        inputTokens,
-        outputTokens,
-        cacheCreationTokens,
-        cacheReadTokens,
-      ),
+      pricing: {
+        inputPer1M: cached.inputPer1M,
+        outputPer1M: cached.outputPer1M,
+        cacheWritePer1M: cached.cacheWritePer1M,
+        cacheReadPer1M: cached.cacheReadPer1M,
+      },
       providerName: cached.providerName,
       modelName: cached.litellmModel ?? cached.model,
       source: 'litellm',
@@ -359,31 +354,52 @@ export function calculateDetailedCost(
   const fallbackPrice = findFallbackPrice(model, pricingProviderId);
   if (fallbackPrice) {
     return {
-      ...computeCostBreakdown(
-        {
-          inputPer1M: fallbackPrice.inputPer1M,
-          outputPer1M: fallbackPrice.outputPer1M,
-          cacheWritePer1M: fallbackPrice.cacheWritePer1M ?? 0,
-          cacheReadPer1M: fallbackPrice.cacheReadPer1M ?? 0,
-        },
-        inputTokens,
-        outputTokens,
-        cacheCreationTokens,
-        cacheReadTokens,
-      ),
+      pricing: {
+        inputPer1M: fallbackPrice.inputPer1M,
+        outputPer1M: fallbackPrice.outputPer1M,
+        cacheWritePer1M: fallbackPrice.cacheWritePer1M ?? 0,
+        cacheReadPer1M: fallbackPrice.cacheReadPer1M ?? 0,
+      },
       providerName: fallbackPrice.provider,
       modelName: fallbackPrice.model,
       source: 'fallback',
     };
   }
 
+  return null;
+};
+
+export function calculateDetailedCost(
+  model: string,
+  inputTokens: number,
+  outputTokens: number,
+  cacheCreationTokens: number,
+  cacheReadTokens: number,
+  providerId?: string,
+): CalculatedCost {
+  const resolved = resolveModelPricing(model, providerId);
+  if (!resolved) {
+    return {
+      totalCost: 0,
+      inputCost: 0,
+      outputCost: 0,
+      cacheWriteCost: 0,
+      cacheReadCost: 0,
+      source: 'none',
+    };
+  }
+
   return {
-    totalCost: 0,
-    inputCost: 0,
-    outputCost: 0,
-    cacheWriteCost: 0,
-    cacheReadCost: 0,
-    source: 'none',
+    ...computeCostBreakdown(
+      resolved.pricing,
+      inputTokens,
+      outputTokens,
+      cacheCreationTokens,
+      cacheReadTokens,
+    ),
+    providerName: resolved.providerName,
+    modelName: resolved.modelName,
+    source: resolved.source,
   };
 }
 
@@ -391,31 +407,5 @@ export function getModelPricing(
   model: string,
   providerId?: string,
 ): ModelPricing | null {
-  if (!model || model.trim() === '') {
-    return null;
-  }
-
-  const cached =
-    litellmPricingCache.get(model) ?? litellmPricingCache.get(model.trim());
-  if (cached) {
-    return {
-      inputPer1M: cached.inputPer1M,
-      outputPer1M: cached.outputPer1M,
-      cacheWritePer1M: cached.cacheWritePer1M,
-      cacheReadPer1M: cached.cacheReadPer1M,
-    };
-  }
-
-  const pricingProviderId = getPricingProviderId(providerId);
-  const fallbackPrice = findFallbackPrice(model, pricingProviderId);
-  if (fallbackPrice) {
-    return {
-      inputPer1M: fallbackPrice.inputPer1M,
-      outputPer1M: fallbackPrice.outputPer1M,
-      cacheWritePer1M: fallbackPrice.cacheWritePer1M ?? 0,
-      cacheReadPer1M: fallbackPrice.cacheReadPer1M ?? 0,
-    };
-  }
-
-  return null;
+  return resolveModelPricing(model, providerId)?.pricing ?? null;
 }

@@ -2,7 +2,7 @@ import dayjs from 'dayjs';
 import {z} from 'zod';
 
 import {normalizeAndLogError} from '../core/error-utils';
-import {resolveCCUsageCommand} from '../core/harness-availability';
+import {buildCCUsageCommand} from '../core/harness-availability';
 import {calculateCost} from '../core/pricing';
 import {spawnCommandAndParseJson} from '../core/spawn-utils';
 import {type UsageProviderAdapter, type UsageEntry} from '../core/types';
@@ -63,15 +63,7 @@ export class CodexAdapter implements UsageProviderAdapter {
     const usageEntries: UsageEntry[] = [];
 
     try {
-      const executable = resolveCCUsageCommand();
-      if (!executable) {
-        throw new Error('ccusage or bunx must be available on PATH');
-      }
-
-      const command =
-        executable === 'ccusage'
-          ? ['ccusage', 'codex', 'daily', '--json']
-          : ['bunx', 'ccusage', 'codex', 'daily', '--json'];
+      const command = buildCCUsageCommand(['codex', 'daily', '--json']);
 
       const codexData = await spawnCommandAndParseJson(
         command,

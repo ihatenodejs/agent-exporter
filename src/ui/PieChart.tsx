@@ -95,6 +95,23 @@ const hslToHex = (
   return `#${channelToHex(red)}${channelToHex(green)}${channelToHex(blue)}`;
 };
 
+const getLegendEntryMetrics = (
+  slice: ColoredSlice,
+  showPercentages: boolean,
+): {percentageWidth: number; valueWidth: number; totalWidth: number} => {
+  const percentageWidth = showPercentages
+    ? 1 + Bun.stringWidth(slice.percentage)
+    : 0;
+  const valueWidth = slice.formattedValue
+    ? 1 + Bun.stringWidth(slice.formattedValue)
+    : 0;
+  return {
+    percentageWidth,
+    valueWidth,
+    totalWidth: 2 + Bun.stringWidth(slice.label) + percentageWidth + valueWidth,
+  };
+};
+
 const formatPercentage = (value: number, total: number): string => {
   const percentage = Math.round((value / total) * 1000) / 10;
   return `${percentage.toFixed(1).replace(/\.0$/, '')}%`;
@@ -275,15 +292,9 @@ export const PieChart = ({
   }, [normalizedSlices, total]);
 
   const layout = useMemo(() => {
-    const entryWidths = coloredSlices.map((slice) => {
-      const percentageWidth = showPercentages
-        ? 1 + Bun.stringWidth(slice.percentage)
-        : 0;
-      const valueWidth = slice.formattedValue
-        ? 1 + Bun.stringWidth(slice.formattedValue)
-        : 0;
-      return 2 + Bun.stringWidth(slice.label) + percentageWidth + valueWidth;
-    });
+    const entryWidths = coloredSlices.map(
+      (slice) => getLegendEntryMetrics(slice, showPercentages).totalWidth,
+    );
     const longestEntryWidth = Math.max(0, ...entryWidths);
     const legendOnRight =
       showLegend && PREFERRED_DIAMETER + 2 + longestEntryWidth <= boundedWidth;
@@ -328,12 +339,10 @@ export const PieChart = ({
     slice: ColoredSlice,
     entryWidth: number,
   ): ReactElement => {
-    const percentageWidth = showPercentages
-      ? 1 + Bun.stringWidth(slice.percentage)
-      : 0;
-    const valueWidth = slice.formattedValue
-      ? 1 + Bun.stringWidth(slice.formattedValue)
-      : 0;
+    const {percentageWidth, valueWidth} = getLegendEntryMetrics(
+      slice,
+      showPercentages,
+    );
     const allocatedWidth = Math.min(entryWidth, boundedWidth);
     const labelWidth = Math.max(
       1,

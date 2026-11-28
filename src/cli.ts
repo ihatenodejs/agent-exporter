@@ -9,7 +9,10 @@ import {Command} from 'commander';
 import React from 'react';
 
 import packageJson from '../package.json';
-import {fillMissingDates} from './core/aggregator';
+import {
+  aggregateMessagesByDailyUsage,
+  fillMissingDates,
+} from './core/aggregator';
 import {
   getAdjacentDateRange,
   getDateRangeDescription,
@@ -17,6 +20,7 @@ import {
   validateAndResolveDateRange,
   type TimePeriod,
 } from './core/date-utils';
+import {normalizeAndLogError} from './core/error-utils';
 import {isHarnessInstalled} from './core/harness-availability';
 import {loadCachedPricing, syncPricingIfNeeded} from './core/pricing-sync';
 import {computeUsageSummary, type UsageSummary} from './core/statistics';
@@ -83,29 +87,105 @@ const createProviderAdapter: Record<HarnessName, () => ProviderAdapter> = {
   'oh-my-pi': () => new OhMyPiAdapter(),
 };
 
-const toError = (value: unknown): Error => {
-  if (value instanceof Error) {
-    return value;
-  }
-
-  if (typeof value === 'string') {
-    return new Error(value);
-  }
-
-  try {
-    return new Error(JSON.stringify(value));
-  } catch {
-    return new Error('Unknown error');
-  }
+const logError = (context: string, value: unknown): void => {
+  normalizeAndLogError(context, value, '');
 };
 
-const logError = (context: string, value: unknown): void => {
-  const error = toError(value);
-  const message = `${context}: ${error.message}`;
-  console.error(message);
+interface SyncAdaptersHooks {
+  onAdapterStart?: (adapter: ProviderAdapter) => void;
+  onAdapterFetched?: (adapter: ProviderAdapter, itemCount: number) => void;
+  onAdapterSynced?: (adapter: ProviderAdapter, syncedCount: number) => void;
+}
 
-  if (error.stack) {
-    console.error(error.stack);
+const syncAdapters = async (
+  dbManager: DatabaseManager,
+  adapters: ProviderAdapter[],
+  hooks?: SyncAdaptersHooks,
+): Promise<{totalMessages: number; pricingWarning: string | null}> => {
+  loadCachedPricing(dbManager);
+
+  const fetchedBatches: {
+    adapter: ProviderAdapter;
+    messages: UnifiedMessage[];
+  }[] = [];
+  const incomingModels = new Set<string>();
+
+  for (const adapter of adapters) {
+    hooks?.onAdapterStart?.(adapter);
+
+    let messages: UnifiedMessage[];
+    let itemCount: number;
+
+    if (adapter.dataType === 'usage entries') {
+      const usageEntries = await adapter.fetchUsageEntries();
+      messages = transformUsageEntriesToMessages(adapter, usageEntries);
+      itemCount = usageEntries.length;
+    } else {
+      messages = await adapter.fetchMessages();
+      itemCount = messages.length;
+    }
+
+    hooks?.onAdapterFetched?.(adapter, itemCount);
+
+    for (const msg of messages) {
+      if (msg.model.trim()) {
+        incomingModels.add(msg.model);
+      }
+    }
+    fetchedBatches.push({adapter, messages});
+  }
+
+  const pricingSyncResult = await syncPricingIfNeeded(
+    dbManager,
+    incomingModels,
+  );
+  let totalMessages = 0;
+
+  for (const {adapter, messages} of fetchedBatches) {
+    if (messages.length > 0) {
+      if (adapter.dataType === 'usage entries') {
+        dbManager.deleteLegacyUsageMessages(
+          adapter.name,
+          messages.map((msg) => msg.date),
+        );
+      }
+      dbManager.insertMessages(messages);
+      const lastMessage = messages[messages.length - 1];
+      dbManager.updateSyncState(adapter.name, Date.now(), lastMessage.id);
+      totalMessages += messages.length;
+    }
+    hooks?.onAdapterSynced?.(adapter, messages.length);
+  }
+
+  return {totalMessages, pricingWarning: pricingSyncResult.warning};
+};
+
+const loadUsageSummary = (
+  dbManager: DatabaseManager,
+  startDate: string,
+  endDate: string,
+  provider?: string,
+): UsageSummary => {
+  const messages = dbManager.getMessagesByDateRange(
+    startDate,
+    endDate,
+    provider,
+  );
+  const dailyUsage = aggregateMessagesByDailyUsage(messages);
+  const normalizedDailyUsage = fillMissingDates(dailyUsage, startDate, endDate);
+  return computeUsageSummary(messages, normalizedDailyUsage);
+};
+
+const resolveDateRangeOrExit = (
+  period?: string,
+  start?: string,
+  end?: string,
+): {startDate: string; endDate: string} => {
+  try {
+    return validateAndResolveDateRange(period, start, end);
+  } catch (err) {
+    console.error((err as Error).message);
+    process.exit(1);
   }
 };
 
@@ -279,70 +359,34 @@ program
         createProviderAdapter[name](),
       );
 
-      loadCachedPricing(dbManager);
-
-      let totalMessages = 0;
-      const fetchedBatches: {
-        adapter: ProviderAdapter;
-        messages: UnifiedMessage[];
-        itemCount: number;
-      }[] = [];
-      const incomingModels = new Set<string>();
-
-      for (const adapter of adapters) {
-        console.log(`\nSyncing ${adapter.name}...`);
-
-        let messages: UnifiedMessage[];
-        let itemCount: number;
-
-        if (adapter.dataType === 'usage entries') {
-          const usageEntries = await adapter.fetchUsageEntries();
-          messages = transformUsageEntriesToMessages(adapter, usageEntries);
-          itemCount = usageEntries.length;
-        } else {
-          messages = await adapter.fetchMessages();
-          itemCount = messages.length;
-        }
-
-        console.log(
-          `Found ${itemCount} ${adapter.dataType} from ${adapter.name}`,
-        );
-
-        for (const msg of messages) {
-          if (msg.model.trim()) {
-            incomingModels.add(msg.model);
-          }
-        }
-        fetchedBatches.push({adapter, messages, itemCount});
-      }
-
-      const pricingSyncResult = await syncPricingIfNeeded(
+      const {totalMessages, pricingWarning} = await syncAdapters(
         dbManager,
-        incomingModels,
-      );
-      if (pricingSyncResult.warning) {
-        console.warn(chalk.yellow(`⚠ ${pricingSyncResult.warning}`));
-      }
-
-      for (const {adapter, messages} of fetchedBatches) {
-        if (messages.length > 0) {
-          if (adapter.dataType === 'usage entries') {
-            dbManager.deleteLegacyUsageMessages(
-              adapter.name,
-              messages.map((msg) => msg.date),
+        adapters,
+        {
+          onAdapterStart: (adapter) => {
+            console.log(`\nSyncing ${adapter.name}...`);
+          },
+          onAdapterFetched: (adapter, itemCount) => {
+            console.log(
+              `Found ${itemCount} ${adapter.dataType} from ${adapter.name}`,
             );
-          }
-          dbManager.insertMessages(messages);
-          console.log(
-            `✓ Synced ${messages.length} ${adapter.dataType} to database`,
-          );
+          },
+          onAdapterSynced: (adapter, syncedCount) => {
+            if (syncedCount > 0) {
+              console.log(
+                `✓ Synced ${syncedCount} ${adapter.dataType} to database`,
+              );
+            } else {
+              console.log(
+                `No ${adapter.dataType} to sync from ${adapter.name}`,
+              );
+            }
+          },
+        },
+      );
 
-          const lastMessage = messages[messages.length - 1];
-          dbManager.updateSyncState(adapter.name, Date.now(), lastMessage.id);
-          totalMessages += messages.length;
-        } else {
-          console.log(`No ${adapter.dataType} to sync from ${adapter.name}`);
-        }
+      if (pricingWarning) {
+        console.warn(chalk.yellow(`⚠ ${pricingWarning}`));
       }
 
       if (adapters.length > 1) {
@@ -438,19 +482,11 @@ program
         }
 
         const {period} = options;
-        let dateRange;
-        try {
-          dateRange = validateAndResolveDateRange(
-            period,
-            options.start,
-            options.end,
-          );
-        } catch (err) {
-          console.error((err as Error).message);
-          process.exit(1);
-        }
-        const startDate = dateRange.startDate;
-        const endDate = dateRange.endDate;
+        const {startDate, endDate} = resolveDateRangeOrExit(
+          period,
+          options.start,
+          options.end,
+        );
 
         if (period) {
           console.log(
@@ -500,20 +536,11 @@ program
   .option('-d, --db <path>', 'Database path', DEFAULT_DB_PATH)
   .action(async (options: JsonCommandOptions): Promise<void> => {
     try {
-      const {period} = options;
-      let dateRange;
-      try {
-        dateRange = validateAndResolveDateRange(
-          period,
-          options.start,
-          options.end,
-        );
-      } catch (err) {
-        console.error((err as Error).message);
-        process.exit(1);
-      }
-      const startDate = dateRange.startDate;
-      const endDate = dateRange.endDate;
+      const {startDate, endDate} = resolveDateRangeOrExit(
+        options.period,
+        options.start,
+        options.end,
+      );
 
       const db = initializeDatabase(options.db);
       const dbManager = new DatabaseManager(db);
@@ -560,18 +587,7 @@ async function displayStats(
     dbManager = new DatabaseManager(db);
 
     const rangeDescription = getDateRangeDescription(startDate, endDate);
-    const messages = dbManager.getMessagesByDateRange(
-      startDate,
-      endDate,
-      provider,
-    );
-    const dailyUsage = dbManager.getDailyUsage(startDate, endDate, provider);
-    const normalizedDailyUsage = fillMissingDates(
-      dailyUsage,
-      startDate,
-      endDate,
-    );
-    const summary = computeUsageSummary(messages, normalizedDailyUsage);
+    const summary = loadUsageSummary(dbManager, startDate, endDate, provider);
 
     const {StatsApp} = await import('./ui/stats-app');
     const {render} = await import('ink');
@@ -688,53 +704,15 @@ async function displayDashboard(
       try {
         const manager = dbManager;
         if (!manager) throw new Error('Database manager not initialized');
-        loadCachedPricing(manager);
 
         const adapters = HARNESS_NAMES.filter((name) =>
           manager.isHarnessEnabled(name),
         ).map((name) => createProviderAdapter[name]());
 
-        const fetchedBatches: {
-          adapter: ProviderAdapter;
-          messages: UnifiedMessage[];
-        }[] = [];
-        const incomingModels = new Set<string>();
+        const syncResult = await syncAdapters(manager, adapters);
+        pricingWarning = syncResult.pricingWarning;
 
-        for (const adapter of adapters) {
-          let messages: UnifiedMessage[];
-
-          if (adapter.dataType === 'usage entries') {
-            const usageEntries = await adapter.fetchUsageEntries();
-            messages = transformUsageEntriesToMessages(adapter, usageEntries);
-          } else {
-            messages = await adapter.fetchMessages();
-          }
-
-          for (const msg of messages) {
-            if (msg.model.trim()) {
-              incomingModels.add(msg.model);
-            }
-          }
-          fetchedBatches.push({adapter, messages});
-        }
-
-        const pricingSyncResult = await syncPricingIfNeeded(
-          manager,
-          incomingModels,
-        );
-        pricingWarning = pricingSyncResult.warning;
-
-        for (const {adapter, messages} of fetchedBatches) {
-          if (messages.length > 0) {
-            if (!dbManager) throw new Error('Database manager not initialized');
-            dbManager.insertMessages(messages);
-            const lastMessage = messages[messages.length - 1];
-            dbManager.updateSyncState(adapter.name, Date.now(), lastMessage.id);
-          }
-        }
-
-        if (!dbManager) throw new Error('Database manager not initialized');
-        dbManager.recalculateCosts();
+        manager.recalculateCosts();
         lastSyncTime = Date.now();
       } catch (error) {
         logError('Background sync failed', error);
@@ -770,22 +748,12 @@ async function displayDashboard(
         dateBounds && currentEndDate < dateBounds.latest,
       );
 
-      const messages = dbManager.getMessagesByDateRange(
+      const summary = loadUsageSummary(
+        dbManager,
         currentStartDate,
         currentEndDate,
         provider,
       );
-      const dailyUsage = dbManager.getDailyUsage(
-        currentStartDate,
-        currentEndDate,
-        provider,
-      );
-      const normalizedDailyUsage = fillMissingDates(
-        dailyUsage,
-        currentStartDate,
-        currentEndDate,
-      );
-      const summary = computeUsageSummary(messages, normalizedDailyUsage);
       return {
         summary,
         lastUpdated: new Date(),
@@ -842,97 +810,57 @@ program
     );
   });
 
-program
-  .command('daily')
-  .description("Display today's usage statistics")
-  .option('-d, --db <path>', 'Database path', DEFAULT_DB_PATH)
-  .option('-p, --provider <provider>', 'Filter usage by provider')
-  .option(
-    '--use-raw-labels',
-    'Display raw model identifiers instead of friendly labels',
-  )
-  .option('--show-hidden', 'Display rows hidden by default in tables')
-  .action(async (options: StatsCommandOptions): Promise<void> => {
-    const {start, end} = getDateRangeForPeriod('daily');
-    await displayStats(
-      start,
-      end,
-      options.db,
-      'Today',
-      Boolean(options.useRawLabels),
-      Boolean(options.showHidden),
-      options.provider,
-    );
-  });
+const PERIOD_COMMANDS: readonly {
+  period: TimePeriod;
+  description: string;
+  label: string;
+}[] = [
+  {
+    period: 'daily',
+    description: "Display today's usage statistics",
+    label: 'Today',
+  },
+  {
+    period: 'weekly',
+    description: "Display this week's usage statistics",
+    label: 'This Week',
+  },
+  {
+    period: 'monthly',
+    description: "Display this month's usage statistics",
+    label: 'This Month',
+  },
+  {
+    period: 'yearly',
+    description: "Display this year's usage statistics",
+    label: 'This Year',
+  },
+];
 
-program
-  .command('weekly')
-  .description("Display this week's usage statistics")
-  .option('-d, --db <path>', 'Database path', DEFAULT_DB_PATH)
-  .option('-p, --provider <provider>', 'Filter usage by provider')
-  .option(
-    '--use-raw-labels',
-    'Display raw model identifiers instead of friendly labels',
-  )
-  .option('--show-hidden', 'Display rows hidden by default in tables')
-  .action(async (options: StatsCommandOptions): Promise<void> => {
-    const {start, end} = getDateRangeForPeriod('weekly');
-    await displayStats(
-      start,
-      end,
-      options.db,
-      'This Week',
-      Boolean(options.useRawLabels),
-      Boolean(options.showHidden),
-      options.provider,
-    );
-  });
-
-program
-  .command('monthly')
-  .description("Display this month's usage statistics")
-  .option('-d, --db <path>', 'Database path', DEFAULT_DB_PATH)
-  .option('-p, --provider <provider>', 'Filter usage by provider')
-  .option(
-    '--use-raw-labels',
-    'Display raw model identifiers instead of friendly labels',
-  )
-  .option('--show-hidden', 'Display rows hidden by default in tables')
-  .action(async (options: StatsCommandOptions): Promise<void> => {
-    const {start, end} = getDateRangeForPeriod('monthly');
-    await displayStats(
-      start,
-      end,
-      options.db,
-      'This Month',
-      Boolean(options.useRawLabels),
-      Boolean(options.showHidden),
-      options.provider,
-    );
-  });
-
-program
-  .command('yearly')
-  .description("Display this year's usage statistics")
-  .option('-d, --db <path>', 'Database path', DEFAULT_DB_PATH)
-  .option('-p, --provider <provider>', 'Filter usage by provider')
-  .option(
-    '--use-raw-labels',
-    'Display raw model identifiers instead of friendly labels',
-  )
-  .option('--show-hidden', 'Display rows hidden by default in tables')
-  .action(async (options: StatsCommandOptions): Promise<void> => {
-    const {start, end} = getDateRangeForPeriod('yearly');
-    await displayStats(
-      start,
-      end,
-      options.db,
-      'This Year',
-      Boolean(options.useRawLabels),
-      Boolean(options.showHidden),
-      options.provider,
-    );
-  });
+for (const {period, description, label} of PERIOD_COMMANDS) {
+  program
+    .command(period)
+    .description(description)
+    .option('-d, --db <path>', 'Database path', DEFAULT_DB_PATH)
+    .option('-p, --provider <provider>', 'Filter usage by provider')
+    .option(
+      '--use-raw-labels',
+      'Display raw model identifiers instead of friendly labels',
+    )
+    .option('--show-hidden', 'Display rows hidden by default in tables')
+    .action(async (options: StatsCommandOptions): Promise<void> => {
+      const {start, end} = getDateRangeForPeriod(period);
+      await displayStats(
+        start,
+        end,
+        options.db,
+        label,
+        Boolean(options.useRawLabels),
+        Boolean(options.showHidden),
+        options.provider,
+      );
+    });
+}
 
 program
   .command('range')
@@ -947,21 +875,15 @@ program
   )
   .option('--show-hidden', 'Display rows hidden by default in tables')
   .action(async (options: RangeCommandOptions): Promise<void> => {
-    let dateRange;
-    try {
-      dateRange = validateAndResolveDateRange(
-        undefined,
-        options.start,
-        options.end,
-      );
-    } catch (err) {
-      console.error((err as Error).message);
-      process.exit(1);
-    }
+    const {startDate, endDate} = resolveDateRangeOrExit(
+      undefined,
+      options.start,
+      options.end,
+    );
 
     await displayStats(
-      dateRange.startDate,
-      dateRange.endDate,
+      startDate,
+      endDate,
       options.db,
       'Custom Range',
       Boolean(options.useRawLabels),

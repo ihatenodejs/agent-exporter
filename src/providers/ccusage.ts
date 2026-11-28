@@ -2,7 +2,7 @@ import dayjs from 'dayjs';
 import {z} from 'zod';
 
 import {normalizeAndLogError} from '../core/error-utils';
-import {resolveCCUsageCommand} from '../core/harness-availability';
+import {buildCCUsageCommand} from '../core/harness-availability';
 import {calculateCost} from '../core/pricing';
 import {spawnCommandAndParseJson} from '../core/spawn-utils';
 import {
@@ -187,33 +187,35 @@ function calculateCostOrUseFallback(
       );
 }
 
-export const convertCcUsageExportToMessages = (
+interface NormalizedBreakdown {
+  date: string;
+  groupProvider?: string;
+  provider: string;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheCreationTokens: number;
+  cacheReadTokens: number;
+  cost: number;
+  index: number;
+}
+
+function collectNormalizedBreakdowns(
   ccusageData: CCUsageExportData,
-): UnifiedMessage[] => {
-  const unifiedMessages: UnifiedMessage[] = [];
+): NormalizedBreakdown[] {
+  const results: NormalizedBreakdown[] = [];
   const dailyEntries = collectDailyEntries(ccusageData);
 
   for (const {entry: dailyEntry, provider: groupProvider} of dailyEntries) {
     const breakdowns = dailyEntry.modelBreakdowns;
     for (let i = 0; i < breakdowns.length; i++) {
       const breakdown = breakdowns[i];
-
       const provider =
         groupProvider ?? detectProviderFromModel(breakdown.modelName);
       const pricingProvider = resolvePricingProvider(
         groupProvider,
         breakdown.modelName,
       );
-      const messageId =
-        groupProvider !== undefined
-          ? `ccusage-grouped:${JSON.stringify([groupProvider, dailyEntry.date, breakdown.modelName, i])}`
-          : `ccusage-${dailyEntry.date}-${breakdown.modelName}-${i}`;
-      const sessionId =
-        groupProvider !== undefined
-          ? `ccusage-session-grouped:${JSON.stringify([groupProvider, dailyEntry.date])}`
-          : `ccusage-session-${dailyEntry.date}`;
-      const timestamp = dayjs(`${dailyEntry.date} 12:00:00`).valueOf();
-
       const cost = calculateCostOrUseFallback(
         breakdown.cost,
         breakdown.modelName,
@@ -224,68 +226,69 @@ export const convertCcUsageExportToMessages = (
         pricingProvider,
       );
 
-      unifiedMessages.push({
-        id: messageId,
-        sessionId,
+      results.push({
+        date: dailyEntry.date,
+        groupProvider,
         provider,
         model: breakdown.modelName,
         inputTokens: breakdown.inputTokens,
         outputTokens: breakdown.outputTokens,
-        reasoningTokens: 0,
         cacheCreationTokens: breakdown.cacheCreationTokens,
         cacheReadTokens: breakdown.cacheReadTokens,
         cost,
-        timestamp,
-        date: dailyEntry.date,
+        index: i,
       });
     }
   }
 
-  return unifiedMessages;
+  return results;
+}
+
+export const convertCcUsageExportToMessages = (
+  ccusageData: CCUsageExportData,
+): UnifiedMessage[] => {
+  return collectNormalizedBreakdowns(ccusageData).map((item) => {
+    const messageId =
+      item.groupProvider !== undefined
+        ? `ccusage-grouped:${JSON.stringify([item.groupProvider, item.date, item.model, item.index])}`
+        : `ccusage-${item.date}-${item.model}-${item.index}`;
+    const sessionId =
+      item.groupProvider !== undefined
+        ? `ccusage-session-grouped:${JSON.stringify([item.groupProvider, item.date])}`
+        : `ccusage-session-${item.date}`;
+
+    return {
+      id: messageId,
+      sessionId,
+      provider: item.provider,
+      model: item.model,
+      inputTokens: item.inputTokens,
+      outputTokens: item.outputTokens,
+      reasoningTokens: 0,
+      cacheCreationTokens: item.cacheCreationTokens,
+      cacheReadTokens: item.cacheReadTokens,
+      cost: item.cost,
+      timestamp: dayjs(`${item.date} 12:00:00`).valueOf(),
+      date: item.date,
+    };
+  });
 };
 
 export const convertCcUsageExportToUsageEntries = (
   ccusageData: CCUsageExportData,
 ): UsageEntry[] => {
-  const usageEntries: UsageEntry[] = [];
-  const dailyEntries = collectDailyEntries(ccusageData);
-
-  for (const {entry: dailyEntry, provider: groupProvider} of dailyEntries) {
-    const breakdowns = dailyEntry.modelBreakdowns;
-    for (const breakdown of breakdowns) {
-      const provider =
-        groupProvider ?? detectProviderFromModel(breakdown.modelName);
-      const pricingProvider = resolvePricingProvider(
-        groupProvider,
-        breakdown.modelName,
-      );
-
-      const cost = calculateCostOrUseFallback(
-        breakdown.cost,
-        breakdown.modelName,
-        breakdown.inputTokens,
-        breakdown.outputTokens,
-        breakdown.cacheCreationTokens,
-        breakdown.cacheReadTokens,
-        pricingProvider,
-      );
-
-      usageEntries.push({
-        date: dailyEntry.date,
-        provider,
-        model: breakdown.modelName,
-        inputTokens: breakdown.inputTokens,
-        outputTokens: breakdown.outputTokens,
-        reasoningTokens: 0,
-        cacheCreationTokens: breakdown.cacheCreationTokens,
-        cacheReadTokens: breakdown.cacheReadTokens,
-        totalCost: cost,
-        entryCount: 1,
-      });
-    }
-  }
-
-  return usageEntries;
+  return collectNormalizedBreakdowns(ccusageData).map((item) => ({
+    date: item.date,
+    provider: item.provider,
+    model: item.model,
+    inputTokens: item.inputTokens,
+    outputTokens: item.outputTokens,
+    reasoningTokens: 0,
+    cacheCreationTokens: item.cacheCreationTokens,
+    cacheReadTokens: item.cacheReadTokens,
+    totalCost: item.cost,
+    entryCount: 1,
+  }));
 };
 
 export class CCUsageAdapter implements UsageProviderAdapter {
@@ -294,15 +297,9 @@ export class CCUsageAdapter implements UsageProviderAdapter {
 
   async fetchUsageEntries(): Promise<UsageEntry[]> {
     try {
-      const executable = resolveCCUsageCommand();
-      if (!executable) {
-        throw new Error('ccusage or bunx must be available on PATH');
-      }
-
+      const command = buildCCUsageCommand(['daily', '--json']);
       const ccusageData = await spawnCommandAndParseJson(
-        executable === 'ccusage'
-          ? ['ccusage', 'daily', '--json']
-          : ['bunx', 'ccusage', 'daily', '--json'],
+        command,
         CCUsageExportSchema,
       );
 

@@ -131,6 +131,12 @@ export const Dashboard = ({
   const isWideLayout = activeLayoutInfo?.key === '3x1';
   const isGridLayout = activeLayoutInfo?.key === '2x2';
 
+  const updateRefreshInterval = useCallback((newInterval: number) => {
+    setRefreshInterval(newInterval);
+    timeUntilRefreshRef.current = newInterval;
+    setTimeUntilRefresh(newInterval);
+  }, []);
+
   const handleRefresh = useCallback(
     (isManualRefresh = false) => {
       onRefresh(isManualRefresh, refreshInterval);
@@ -186,15 +192,9 @@ export const Dashboard = ({
     } else if (input === 'a') {
       setAutoRefresh((prev) => !prev);
     } else if (input === '+') {
-      const newInterval = Math.min(300, refreshInterval + 10);
-      setRefreshInterval(newInterval);
-      timeUntilRefreshRef.current = newInterval;
-      setTimeUntilRefresh(newInterval);
+      updateRefreshInterval(Math.min(300, refreshInterval + 10));
     } else if (input === '-') {
-      const newInterval = Math.max(10, refreshInterval - 10);
-      setRefreshInterval(newInterval);
-      timeUntilRefreshRef.current = newInterval;
-      setTimeUntilRefresh(newInterval);
+      updateRefreshInterval(Math.max(10, refreshInterval - 10));
     } else if (input === 'p') {
       handlePeriodToggle();
     } else if (key.leftArrow) {
@@ -814,118 +814,118 @@ export const Dashboard = ({
       ) : null}
 
       {/* Usage & Cost Charts */}
-      {isWideLayout ? (
-        <Box
-          flexDirection="row"
-          width={chartContentWidth}
-          marginBottom={1}
-          overflow="hidden"
-        >
-          <Box
-            width={wideQuickStatsWidth}
-            flexShrink={0}
-            marginRight={miniTableGap}
-            overflow="hidden"
-          >
-            {showTokenChart ? (
-              <PieChart
-                slices={tokenChartSlices}
-                width={wideQuickStatsWidth}
-                title="Tokens"
-                align="left"
-                showLegend
-                showPercentages
-              />
-            ) : null}
-          </Box>
-          <Box
-            width={wideProvidersWidth}
-            flexShrink={0}
-            marginRight={miniTableGap}
-            overflow="hidden"
-          >
-            {showProviderChart ? (
-              <PieChart
-                slices={providerChartSlices}
-                width={wideProvidersWidth}
-                title="Providers"
-                align="left"
-                showLegend
-                showPercentages
-              />
-            ) : null}
-          </Box>
-          <Box
-            width={wideModelsWidth}
-            flexShrink={0}
-            overflow="hidden"
-          >
-            <PieChart
-              slices={modelChartSlices}
-              width={wideModelsWidth}
-              title="Models"
-              align="left"
-              showLegend
-              showPercentages
-            />
-          </Box>
-        </Box>
-      ) : (
-        <Box
-          flexDirection="column"
-          width={chartContentWidth}
-          marginBottom={1}
-          overflow="hidden"
-        >
-          {chartRows.map((rowCharts, rowIndex) => {
-            const rowGapTotal = miniTableGap * (rowCharts.length - 1);
-            const availableWidth = Math.max(
-              rowCharts.length,
-              chartContentWidth - rowGapTotal,
-            );
-            const baseChartWidth = Math.floor(
-              availableWidth / rowCharts.length,
-            );
+      {(() => {
+        const wideColumns = [
+          {
+            key: 'tokens-chart',
+            title: 'Tokens',
+            slices: tokenChartSlices,
+            width: wideQuickStatsWidth,
+            visible: showTokenChart,
+          },
+          {
+            key: 'providers-chart',
+            title: 'Providers',
+            slices: providerChartSlices,
+            width: wideProvidersWidth,
+            visible: showProviderChart,
+          },
+          {
+            key: 'models-chart',
+            title: 'Models',
+            slices: modelChartSlices,
+            width: wideModelsWidth,
+            visible: true,
+          },
+        ];
 
-            return (
-              <Box
-                key={`chart-row-${rowIndex}`}
-                flexDirection="row"
-                width={chartContentWidth}
-                marginBottom={
-                  rowIndex < chartRows.length - 1 ? miniTableGap : 0
-                }
-                overflow="hidden"
-              >
-                {rowCharts.map((chart, chartIndex) => {
-                  const isLastInRow = chartIndex === rowCharts.length - 1;
-                  const chartWidth = isLastInRow
+        const renderChartRow = (
+          rowCharts: {
+            key: string;
+            title: string;
+            slices: PieChartSlice[];
+            width: number;
+            visible: boolean;
+          }[],
+          rowKey: string,
+          align: 'left' | 'center',
+          marginBottom: number,
+        ): ReactElement => (
+          <Box
+            key={rowKey}
+            flexDirection="row"
+            width={chartContentWidth}
+            marginBottom={marginBottom}
+            overflow="hidden"
+          >
+            {rowCharts.map((chart, chartIndex) => {
+              const isLastInRow = chartIndex === rowCharts.length - 1;
+              return (
+                <Box
+                  key={chart.key}
+                  width={chart.width}
+                  flexShrink={0}
+                  marginRight={isLastInRow ? 0 : miniTableGap}
+                  overflow="hidden"
+                >
+                  {chart.visible ? (
+                    <PieChart
+                      slices={chart.slices}
+                      width={chart.width}
+                      title={chart.title}
+                      align={align}
+                      showLegend
+                      showPercentages
+                    />
+                  ) : null}
+                </Box>
+              );
+            })}
+          </Box>
+        );
+
+        if (isWideLayout) {
+          return renderChartRow(wideColumns, 'wide-chart-row', 'left', 1);
+        }
+
+        return (
+          <Box
+            flexDirection="column"
+            width={chartContentWidth}
+            marginBottom={1}
+            overflow="hidden"
+          >
+            {chartRows.map((rowCharts, rowIndex) => {
+              const rowGapTotal = miniTableGap * (rowCharts.length - 1);
+              const availableWidth = Math.max(
+                rowCharts.length,
+                chartContentWidth - rowGapTotal,
+              );
+              const baseChartWidth = Math.floor(
+                availableWidth / rowCharts.length,
+              );
+
+              const sizedCharts = rowCharts.map((chart, chartIndex) => {
+                const isLastInRow = chartIndex === rowCharts.length - 1;
+                return {
+                  ...chart,
+                  width: isLastInRow
                     ? availableWidth - baseChartWidth * (rowCharts.length - 1)
-                    : baseChartWidth;
+                    : baseChartWidth,
+                  visible: true,
+                };
+              });
 
-                  return (
-                    <Box
-                      key={chart.key}
-                      width={chartWidth}
-                      flexShrink={0}
-                      marginRight={isLastInRow ? 0 : miniTableGap}
-                      overflow="hidden"
-                    >
-                      <PieChart
-                        slices={chart.slices}
-                        width={chartWidth}
-                        title={chart.title}
-                        showLegend
-                        showPercentages
-                      />
-                    </Box>
-                  );
-                })}
-              </Box>
-            );
-          })}
-        </Box>
-      )}
+              return renderChartRow(
+                sizedCharts,
+                `chart-row-${rowIndex}`,
+                'center',
+                rowIndex < chartRows.length - 1 ? miniTableGap : 0,
+              );
+            })}
+          </Box>
+        );
+      })()}
 
       {!hasUsage ? (
         <Box marginTop={1}>

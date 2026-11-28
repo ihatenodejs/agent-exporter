@@ -31,6 +31,24 @@ export const resolveCCUsageCommand = (
   return undefined;
 };
 
+/**
+ * Build the ccusage CLI command array, preferring a global `ccusage` binary
+ * and falling back to `bunx ccusage`.
+ */
+export const buildCCUsageCommand = (
+  args: readonly string[],
+  find: ExecutableFinder = findExecutable,
+): string[] => {
+  const executable = resolveCCUsageCommand(find);
+  if (!executable) {
+    throw new Error('ccusage or bunx must be available on PATH');
+  }
+
+  return executable === 'ccusage'
+    ? ['ccusage', ...args]
+    : ['bunx', 'ccusage', ...args];
+};
+
 export const isHarnessInstalled = (
   harness: string,
   find: ExecutableFinder = findExecutable,

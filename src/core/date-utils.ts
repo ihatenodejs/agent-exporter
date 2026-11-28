@@ -17,73 +17,55 @@ const VALID_PERIODS: readonly TimePeriod[] = [
 ] as const;
 const ALLOWED_PERIODS_TEXT = VALID_PERIODS.join(', ');
 
+function getRangeForReferenceDate(
+  period: TimePeriod,
+  referenceDate: dayjs.Dayjs,
+): DateRange {
+  if (period === 'daily') {
+    const formatted = referenceDate.format('YYYY-MM-DD');
+    return {start: formatted, end: formatted};
+  }
+
+  const unit = period.slice(0, -2) as 'week' | 'month' | 'year';
+  return {
+    start: referenceDate.startOf(unit).format('YYYY-MM-DD'),
+    end: referenceDate.endOf(unit).format('YYYY-MM-DD'),
+  };
+}
+
 /**
  * Get the date range for today
  */
 export function getDailyRange(): DateRange {
-  const today = dayjs();
-  return {
-    start: today.format('YYYY-MM-DD'),
-    end: today.format('YYYY-MM-DD'),
-  };
+  return getRangeForReferenceDate('daily', dayjs());
 }
 
 /**
  * Get the date range for the current week (Sunday to Saturday)
  */
 export function getWeeklyRange(): DateRange {
-  const today = dayjs();
-  const startOfWeek = today.startOf('week');
-  const endOfWeek = today.endOf('week');
-
-  return {
-    start: startOfWeek.format('YYYY-MM-DD'),
-    end: endOfWeek.format('YYYY-MM-DD'),
-  };
+  return getRangeForReferenceDate('weekly', dayjs());
 }
 
 /**
  * Get the date range for the current month
  */
 export function getMonthlyRange(): DateRange {
-  const today = dayjs();
-  const startOfMonth = today.startOf('month');
-  const endOfMonth = today.endOf('month');
-
-  return {
-    start: startOfMonth.format('YYYY-MM-DD'),
-    end: endOfMonth.format('YYYY-MM-DD'),
-  };
+  return getRangeForReferenceDate('monthly', dayjs());
 }
 
 /**
  * Get the date range for the current year
  */
 export function getYearlyRange(): DateRange {
-  const today = dayjs();
-  const startOfYear = today.startOf('year');
-  const endOfYear = today.endOf('year');
-
-  return {
-    start: startOfYear.format('YYYY-MM-DD'),
-    end: endOfYear.format('YYYY-MM-DD'),
-  };
+  return getRangeForReferenceDate('yearly', dayjs());
 }
 
 /**
  * Get the date range for a specific time period
  */
 export function getDateRangeForPeriod(period: TimePeriod): DateRange {
-  switch (period) {
-    case 'daily':
-      return getDailyRange();
-    case 'weekly':
-      return getWeeklyRange();
-    case 'monthly':
-      return getMonthlyRange();
-    case 'yearly':
-      return getYearlyRange();
-  }
+  return getRangeForReferenceDate(period, dayjs());
 }
 
 /**
@@ -106,28 +88,7 @@ export function getAdjacentDateRange(
       : (period.slice(0, -2) as 'week' | 'month' | 'year'),
   );
 
-  switch (period) {
-    case 'daily':
-      return {
-        start: adjacentReferenceDate.format('YYYY-MM-DD'),
-        end: adjacentReferenceDate.format('YYYY-MM-DD'),
-      };
-    case 'weekly':
-      return {
-        start: adjacentReferenceDate.startOf('week').format('YYYY-MM-DD'),
-        end: adjacentReferenceDate.endOf('week').format('YYYY-MM-DD'),
-      };
-    case 'monthly':
-      return {
-        start: adjacentReferenceDate.startOf('month').format('YYYY-MM-DD'),
-        end: adjacentReferenceDate.endOf('month').format('YYYY-MM-DD'),
-      };
-    case 'yearly':
-      return {
-        start: adjacentReferenceDate.startOf('year').format('YYYY-MM-DD'),
-        end: adjacentReferenceDate.endOf('year').format('YYYY-MM-DD'),
-      };
-  }
+  return getRangeForReferenceDate(period, adjacentReferenceDate);
 }
 /**
  * Validate a date string in YYYY-MM-DD format
