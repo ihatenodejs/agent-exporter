@@ -1,7 +1,7 @@
 import {type Database} from 'bun:sqlite';
 
 import {aggregateMessagesByDailyUsage} from '../core/aggregator';
-import {calculateCost} from '../core/pricing';
+import {calculateCost, type CachedModelPricing} from '../core/pricing';
 import {type UnifiedMessage, type DailyUsage} from '../core/types';
 
 interface MessageRow {
@@ -33,6 +33,17 @@ interface CostRow {
   cache_creation_tokens: number;
   cache_read_tokens: number;
   cost: number;
+}
+
+interface ModelPricingRow {
+  model: string;
+  input_per_1m: number;
+  output_per_1m: number;
+  cache_write_per_1m: number;
+  cache_read_per_1m: number;
+  provider_name: string | null;
+  litellm_model: string | null;
+  updated_at: number;
 }
 
 export class DatabaseManager {
@@ -80,14 +91,63 @@ export class DatabaseManager {
     }
   }
 
-  getMessagesByDateRange(startDate: string, endDate: string): UnifiedMessage[] {
+  /**
+   * Remove legacy usage-entry rows whose IDs did not include the provider segment
+   * (`<adapter>-<date>-<model>-<i>`) so re-syncs replace them without duplicates.
+   */
+  deleteLegacyUsageMessages(adapterName: string, dates: string[]): number {
+    const uniqueDates = [...new Set(dates)];
+    if (uniqueDates.length === 0) {
+      return 0;
+    }
+
     const stmt = this.db.prepare(`
+      DELETE FROM messages
+      WHERE session_id = ? AND id LIKE ?
+    `);
+
+    let deletedCount = 0;
+    this.db.run('BEGIN TRANSACTION');
+    try {
+      for (const date of uniqueDates) {
+        const result = stmt.run(
+          `${adapterName}-session-${date}`,
+          `${adapterName}-${date}-%`,
+        );
+        deletedCount += result.changes;
+      }
+      this.db.run('COMMIT');
+    } catch (error) {
+      this.db.run('ROLLBACK');
+      throw error;
+    }
+
+    return deletedCount;
+  }
+
+  getMessagesByDateRange(
+    startDate: string,
+    endDate: string,
+    provider?: string,
+  ): UnifiedMessage[] {
+    const normalizedProvider = provider?.trim();
+    const stmt = normalizedProvider
+      ? this.db.prepare(`
+      SELECT * FROM messages
+      WHERE date >= ? AND date <= ? AND provider = ?
+      ORDER BY timestamp ASC
+    `)
+      : this.db.prepare(`
       SELECT * FROM messages
       WHERE date >= ? AND date <= ?
       ORDER BY timestamp ASC
     `);
 
-    const rows = stmt.all(startDate, endDate) as MessageRow[];
+    const rows = (
+      normalizedProvider
+        ? stmt.all(startDate, endDate, normalizedProvider)
+        : stmt.all(startDate, endDate)
+    ) as MessageRow[];
     return rows.map((row) => ({
       id: row.id,
       sessionId: row.session_id,
@@ -104,9 +164,36 @@ export class DatabaseManager {
     }));
   }
 
-  getDailyUsage(startDate: string, endDate: string): DailyUsage[] {
-    const messages = this.getMessagesByDateRange(startDate, endDate);
+  getDailyUsage(
+    startDate: string,
+    endDate: string,
+    provider?: string,
+  ): DailyUsage[] {
+    const messages = this.getMessagesByDateRange(startDate, endDate, provider);
     return aggregateMessagesByDailyUsage(messages);
+  }
+
+  getMessageDateBounds(
+    provider?: string,
+  ): {earliest: string; latest: string} | null {
+    const normalizedProvider = provider?.trim();
+    const row = (
+      normalizedProvider
+        ? this.db
+            .prepare(
+              'SELECT MIN(date) AS earliest, MAX(date) AS latest FROM messages WHERE provider = ?',
+            )
+            .get(normalizedProvider)
+        : this.db
+            .prepare(
+              'SELECT MIN(date) AS earliest, MAX(date) AS latest FROM messages',
+            )
+            .get()
+    ) as {earliest: string | null; latest: string | null};
+
+    if (!row.earliest || !row.latest) return null;
+
+    return {earliest: row.earliest, latest: row.latest};
   }
 
   getSyncState(
@@ -158,6 +245,92 @@ export class DatabaseManager {
     `);
 
     stmt.run(name, enabled ? 1 : 0);
+  }
+
+  getUsedModels(): string[] {
+    const rows = this.db
+      .prepare(
+        `
+        SELECT DISTINCT model
+        FROM messages
+        WHERE TRIM(model) != ''
+      `,
+      )
+      .all() as {model: string}[];
+
+    return rows.map((row) => row.model);
+  }
+
+  getCachedModelPricing(): CachedModelPricing[] {
+    const rows = this.db
+      .prepare(
+        `
+        SELECT model, input_per_1m, output_per_1m, cache_write_per_1m,
+               cache_read_per_1m, provider_name, litellm_model, updated_at
+        FROM model_pricing
+      `,
+      )
+      .all() as ModelPricingRow[];
+
+    return rows.map((row) => ({
+      model: row.model,
+      inputPer1M: row.input_per_1m,
+      outputPer1M: row.output_per_1m,
+      cacheWritePer1M: row.cache_write_per_1m,
+      cacheReadPer1M: row.cache_read_per_1m,
+      providerName: row.provider_name ?? undefined,
+      litellmModel: row.litellm_model ?? undefined,
+      updatedAt: row.updated_at,
+    }));
+  }
+
+  getLastPricingSyncTimestamp(): number | null {
+    const row = this.db
+      .prepare(
+        `
+        SELECT last_sync_timestamp
+        FROM pricing_sync_state
+        WHERE id = 1
+      `,
+      )
+      .get() as {last_sync_timestamp: number} | null;
+
+    return row?.last_sync_timestamp ?? null;
+  }
+
+  replaceModelPricing(entries: CachedModelPricing[], syncedAt: number): void {
+    const insertStmt = this.db.prepare(`
+      INSERT INTO model_pricing (
+        model, input_per_1m, output_per_1m, cache_write_per_1m,
+        cache_read_per_1m, provider_name, litellm_model, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    const syncStateStmt = this.db.prepare(`
+      INSERT OR REPLACE INTO pricing_sync_state (id, last_sync_timestamp)
+      VALUES (1, ?)
+    `);
+
+    this.db.run('BEGIN TRANSACTION');
+    try {
+      this.db.run('DELETE FROM model_pricing');
+      for (const entry of entries) {
+        insertStmt.run(
+          entry.model,
+          entry.inputPer1M,
+          entry.outputPer1M,
+          entry.cacheWritePer1M,
+          entry.cacheReadPer1M,
+          entry.providerName ?? null,
+          entry.litellmModel ?? null,
+          entry.updatedAt,
+        );
+      }
+      syncStateStmt.run(syncedAt);
+      this.db.run('COMMIT');
+    } catch (error) {
+      this.db.run('ROLLBACK');
+      throw error;
+    }
   }
 
   /**

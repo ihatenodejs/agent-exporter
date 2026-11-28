@@ -35,6 +35,22 @@ export function initializeDatabase(dbPath: string): Database {
       name TEXT PRIMARY KEY,
       enabled INTEGER NOT NULL CHECK (enabled IN (0, 1))
     );
+
+    CREATE TABLE IF NOT EXISTS model_pricing (
+      model TEXT PRIMARY KEY,
+      input_per_1m REAL NOT NULL,
+      output_per_1m REAL NOT NULL,
+      cache_write_per_1m REAL NOT NULL DEFAULT 0,
+      cache_read_per_1m REAL NOT NULL DEFAULT 0,
+      provider_name TEXT,
+      litellm_model TEXT,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS pricing_sync_state (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      last_sync_timestamp INTEGER NOT NULL
+    );
   `);
 
   return db;

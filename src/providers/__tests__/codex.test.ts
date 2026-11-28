@@ -1,5 +1,6 @@
 import {afterEach, describe, expect, it, vi} from 'bun:test';
 
+import * as pricing from '../../core/pricing';
 import {CodexAdapter} from '../codex';
 
 const encoder = new TextEncoder();
@@ -12,37 +13,48 @@ const createStream = (text: string): ReadableStream<Uint8Array> =>
     },
   });
 
+const mockWhich = (...available: string[]): void => {
+  vi.spyOn(Bun, 'which').mockImplementation((cmd) =>
+    available.includes(cmd) ? `/usr/local/bin/${cmd}` : null,
+  );
+};
+
 describe('CodexAdapter', () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it('transforms codex JSON output into unified messages', async () => {
+  it('transforms ccusage codex daily JSON output into usage entries', async () => {
+    mockWhich('ccusage', 'bunx');
+
     const payload = {
       daily: [
         {
-          date: 'Jan 05, 2024',
+          date: '2026-08-13',
           inputTokens: 1200,
-          cachedInputTokens: 200,
+          cacheCreationTokens: 50,
+          cacheReadTokens: 200,
           outputTokens: 800,
           reasoningOutputTokens: 100,
-          totalTokens: 2100,
-          costUSD: 4.0,
+          totalTokens: 2250,
+          costUSD: 4.5,
           models: {
-            'gpt-4.1-mini': {
+            'gpt-5.6-sol': {
               inputTokens: 600,
-              cachedInputTokens: 100,
+              cacheCreationTokens: 25,
+              cacheReadTokens: 100,
               outputTokens: 400,
               reasoningOutputTokens: 50,
-              totalTokens: 1150,
+              totalTokens: 1125,
               isFallback: false,
             },
             'gpt-4o': {
               inputTokens: 600,
-              cachedInputTokens: 100,
+              cacheCreationTokens: 25,
+              cacheReadTokens: 100,
               outputTokens: 400,
               reasoningOutputTokens: 50,
-              totalTokens: 950,
+              totalTokens: 1125,
               isFallback: false,
             },
           },
@@ -50,11 +62,12 @@ describe('CodexAdapter', () => {
       ],
       totals: {
         inputTokens: 1200,
-        cachedInputTokens: 200,
+        cacheCreationTokens: 50,
+        cacheReadTokens: 200,
         outputTokens: 800,
         reasoningOutputTokens: 100,
-        totalTokens: 2100,
-        costUSD: 4.0,
+        totalTokens: 2250,
+        costUSD: 4.5,
       },
     };
 
@@ -69,60 +82,147 @@ describe('CodexAdapter', () => {
     const adapter = new CodexAdapter();
     const usageEntries = await adapter.fetchUsageEntries();
 
-    const messages = usageEntries.flatMap((entry) => ({
-      id: `codex-${entry.date}-${entry.model}`,
-      sessionId: `codex-session-${entry.date}`,
-      provider: entry.provider,
-      model: entry.model,
-      inputTokens: entry.inputTokens,
-      outputTokens: entry.outputTokens,
-      reasoningTokens: entry.reasoningTokens,
-      cacheCreationTokens: entry.cacheCreationTokens,
-      cacheReadTokens: entry.cacheReadTokens,
-      cost: entry.totalCost,
-      timestamp: new Date(entry.date).getTime(),
-      date: entry.date,
-    }));
+    expect(spawnSpy).toHaveBeenCalledTimes(1);
+    const [calledCommand, calledOptions] = spawnSpy.mock
+      .calls[0] as unknown as [
+      string[],
+      {
+        stdout: string;
+        stderr: string;
+        env?: Record<string, string | undefined>;
+      },
+    ];
+    expect(calledCommand).toEqual(['ccusage', 'codex', 'daily', '--json']);
+    expect(calledOptions.stdout).toBe('pipe');
+    expect(calledOptions.stderr).toBe('pipe');
+    expect(calledOptions.env).toMatchObject({
+      LOG_LEVEL: '0',
+      NO_COLOR: '1',
+    });
 
-    expect(spawnSpy).toHaveBeenCalledWith(
-      ['bunx', '@ccusage/codex@latest', '--json'],
-      {stdout: 'pipe', stderr: 'pipe'},
-    );
-
-    expect(messages).toHaveLength(2);
-
-    expect(messages[0]).toMatchObject({
-      id: 'codex-2024-01-05-gpt-4.1-mini',
-      sessionId: 'codex-session-2024-01-05',
+    expect(usageEntries).toHaveLength(2);
+    expect(usageEntries[0]).toEqual({
+      date: '2026-08-13',
       provider: 'codex',
-      model: 'gpt-4.1-mini',
-      inputTokens: 500,
+      model: 'gpt-5.6-sol',
+      inputTokens: 600,
       outputTokens: 400,
       reasoningTokens: 50,
-      cacheCreationTokens: 0,
+      cacheCreationTokens: 25,
       cacheReadTokens: 100,
-      cost: (1150 / 2100) * 4.0,
-      date: '2024-01-05',
+      totalCost: 2.25,
+      entryCount: 1,
     });
-    expect(messages[0].timestamp).toBe(new Date('2024-01-05').getTime());
-
-    expect(messages[1]).toMatchObject({
-      id: 'codex-2024-01-05-gpt-4o',
-      sessionId: 'codex-session-2024-01-05',
+    expect(usageEntries[1]).toEqual({
+      date: '2026-08-13',
       provider: 'codex',
       model: 'gpt-4o',
-      inputTokens: 500,
+      inputTokens: 600,
       outputTokens: 400,
       reasoningTokens: 50,
-      cacheCreationTokens: 0,
+      cacheCreationTokens: 25,
       cacheReadTokens: 100,
-      cost: (950 / 2100) * 4.0,
-      date: '2024-01-05',
+      totalCost: 2.25,
+      entryCount: 1,
     });
-    expect(messages[1].timestamp).toBe(new Date('2024-01-05').getTime());
+  });
+
+  it('falls back to bunx when ccusage is not installed globally', async () => {
+    mockWhich('bunx');
+    const calculateCostSpy = vi
+      .spyOn(pricing, 'calculateCost')
+      .mockReturnValue(0.42);
+
+    const payload = {
+      daily: [
+        {
+          date: '2026-10-29',
+          inputTokens: 1000,
+          cacheCreationTokens: 0,
+          cacheReadTokens: 500,
+          outputTokens: 200,
+          reasoningOutputTokens: 10,
+          totalTokens: 1700,
+          costUSD: 0,
+          models: {
+            'gpt-4o': {
+              inputTokens: 1000,
+              cacheCreationTokens: 0,
+              cacheReadTokens: 500,
+              outputTokens: 200,
+              reasoningOutputTokens: 10,
+              totalTokens: 1700,
+              isFallback: false,
+            },
+          },
+        },
+      ],
+      totals: {
+        inputTokens: 1000,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 500,
+        outputTokens: 200,
+        reasoningOutputTokens: 10,
+        totalTokens: 1700,
+        costUSD: 0,
+      },
+    };
+
+    const spawnSpy = vi.spyOn(Bun, 'spawn').mockImplementation(() => {
+      return {
+        stdout: createStream(JSON.stringify(payload)),
+        stderr: createStream(''),
+        exited: Promise.resolve(0),
+      } as unknown as ReturnType<typeof Bun.spawn>;
+    });
+
+    const adapter = new CodexAdapter();
+    const usageEntries = await adapter.fetchUsageEntries();
+
+    expect(spawnSpy).toHaveBeenCalledTimes(1);
+    const [calledCommand] = spawnSpy.mock.calls[0] as unknown as [string[]];
+    expect(calledCommand).toEqual([
+      'bunx',
+      'ccusage',
+      'codex',
+      'daily',
+      '--json',
+    ]);
+    expect(usageEntries).toHaveLength(1);
+    expect(calculateCostSpy).toHaveBeenCalledWith(
+      'gpt-4o',
+      1000,
+      200,
+      0,
+      500,
+      'codex',
+    );
+    expect(usageEntries[0].totalCost).toBe(0.42);
+  });
+
+  it('throws when neither ccusage nor bunx is available', async () => {
+    mockWhich();
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {
+      // Mock implementation intentionally empty
+    });
+
+    const adapter = new CodexAdapter();
+    let errorThrown = false;
+    try {
+      await adapter.fetchUsageEntries();
+    } catch (error) {
+      errorThrown = true;
+      expect((error as Error).message).toMatch(
+        /ccusage or bunx must be available on PATH/,
+      );
+    }
+
+    expect(errorThrown).toBe(true);
+    expect(errorSpy).toHaveBeenCalled();
   });
 
   it('throws when the codex command exits with an error', async () => {
+    mockWhich('bunx');
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {
       // Mock implementation intentionally empty
     });

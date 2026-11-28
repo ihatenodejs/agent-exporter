@@ -1,15 +1,11 @@
 import {
+  aggregateMessagesByDailyUsage,
   generateDateRange,
   generateCCUsageExport,
-  createEmptyDailyUsage,
-  createEmptyModelBreakdown,
 } from '../core/aggregator';
-import {
-  type ExportOptions,
-  type DailyUsage,
-  type CCUsageExport,
-} from '../core/types';
+import {type ExportOptions, type CCUsageExport} from '../core/types';
 import {type DatabaseManager} from '../database/manager';
+import {writeJsonExport} from './export-utils';
 
 type JSONExport = Record<string, CCUsageExport>;
 
@@ -18,11 +14,7 @@ export class JSONExporter {
 
   async export(options: ExportOptions = {}): Promise<string> {
     const exportData = this.generateExport(options);
-    const outputPath = options.outputPath ?? this.generateOutputPath(options);
-
-    await Bun.write(outputPath, JSON.stringify(exportData, null, 2));
-
-    return outputPath;
+    return writeJsonExport(exportData, options);
   }
 
   exportToString(options: ExportOptions = {}): string {
@@ -32,11 +24,9 @@ export class JSONExporter {
 
   private generateExport(options: ExportOptions = {}): JSONExport {
     const {start, end} = generateDateRange(options.startDate, options.endDate);
-
     const messages = this.dbManager.getMessagesByDateRange(start, end);
 
     const providerMessagesMap = new Map<string, typeof messages>();
-
     for (const msg of messages) {
       let providerMessages = providerMessagesMap.get(msg.provider);
       if (providerMessages === undefined) {
@@ -46,59 +36,12 @@ export class JSONExporter {
       providerMessages.push(msg);
     }
 
-    const providerData: Record<string, CCUsageExport> = {};
-
+    const providerData: JSONExport = {};
     for (const [provider, providerMessages] of providerMessagesMap.entries()) {
-      const dailyMap = new Map<string, DailyUsage>();
-
-      for (const msg of providerMessages) {
-        let daily = dailyMap.get(msg.date);
-        if (daily === undefined) {
-          daily = createEmptyDailyUsage(msg.date);
-          dailyMap.set(msg.date, daily);
-        }
-        daily.inputTokens += msg.inputTokens;
-        daily.outputTokens += msg.outputTokens;
-        daily.cacheCreationTokens += msg.cacheCreationTokens;
-        daily.cacheReadTokens += msg.cacheReadTokens;
-        daily.totalTokens +=
-          msg.inputTokens +
-          msg.outputTokens +
-          msg.cacheCreationTokens +
-          msg.cacheReadTokens;
-        daily.totalCost += msg.cost;
-
-        if (!daily.modelsUsed.includes(msg.model)) {
-          daily.modelsUsed.push(msg.model);
-        }
-
-        let modelBreakdown = daily.modelBreakdowns.find(
-          (mb) => mb.modelName === msg.model,
-        );
-        if (modelBreakdown === undefined) {
-          modelBreakdown = createEmptyModelBreakdown(msg.model);
-          daily.modelBreakdowns.push(modelBreakdown);
-        }
-
-        modelBreakdown.inputTokens += msg.inputTokens;
-        modelBreakdown.outputTokens += msg.outputTokens;
-        modelBreakdown.cacheCreationTokens += msg.cacheCreationTokens;
-        modelBreakdown.cacheReadTokens += msg.cacheReadTokens;
-        modelBreakdown.cost += msg.cost;
-      }
-
-      const dailyUsage = Array.from(dailyMap.values()).sort((a, b) =>
-        a.date.localeCompare(b.date),
-      );
-
+      const dailyUsage = aggregateMessagesByDailyUsage(providerMessages);
       providerData[provider] = generateCCUsageExport(dailyUsage);
     }
 
     return providerData;
-  }
-
-  private generateOutputPath(options: ExportOptions): string {
-    const {start, end} = generateDateRange(options.startDate, options.endDate);
-    return `usage-export-${start}-to-${end}.json`;
   }
 }

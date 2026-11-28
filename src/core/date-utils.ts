@@ -1,4 +1,6 @@
 import dayjs from 'dayjs';
+import customParseFormat from 'dayjs/plugin/customParseFormat';
+dayjs.extend(customParseFormat);
 
 export interface DateRange {
   start: string;
@@ -15,75 +17,79 @@ const VALID_PERIODS: readonly TimePeriod[] = [
 ] as const;
 const ALLOWED_PERIODS_TEXT = VALID_PERIODS.join(', ');
 
+function getRangeForReferenceDate(
+  period: TimePeriod,
+  referenceDate: dayjs.Dayjs,
+): DateRange {
+  if (period === 'daily') {
+    const formatted = referenceDate.format('YYYY-MM-DD');
+    return {start: formatted, end: formatted};
+  }
+
+  const unit = period.slice(0, -2) as 'week' | 'month' | 'year';
+  return {
+    start: referenceDate.startOf(unit).format('YYYY-MM-DD'),
+    end: referenceDate.endOf(unit).format('YYYY-MM-DD'),
+  };
+}
+
 /**
  * Get the date range for today
  */
 export function getDailyRange(): DateRange {
-  const today = dayjs();
-  return {
-    start: today.format('YYYY-MM-DD'),
-    end: today.format('YYYY-MM-DD'),
-  };
+  return getRangeForReferenceDate('daily', dayjs());
 }
 
 /**
  * Get the date range for the current week (Sunday to Saturday)
  */
 export function getWeeklyRange(): DateRange {
-  const today = dayjs();
-  const startOfWeek = today.startOf('week');
-  const endOfWeek = today.endOf('week');
-
-  return {
-    start: startOfWeek.format('YYYY-MM-DD'),
-    end: endOfWeek.format('YYYY-MM-DD'),
-  };
+  return getRangeForReferenceDate('weekly', dayjs());
 }
 
 /**
  * Get the date range for the current month
  */
 export function getMonthlyRange(): DateRange {
-  const today = dayjs();
-  const startOfMonth = today.startOf('month');
-  const endOfMonth = today.endOf('month');
-
-  return {
-    start: startOfMonth.format('YYYY-MM-DD'),
-    end: endOfMonth.format('YYYY-MM-DD'),
-  };
+  return getRangeForReferenceDate('monthly', dayjs());
 }
 
 /**
  * Get the date range for the current year
  */
 export function getYearlyRange(): DateRange {
-  const today = dayjs();
-  const startOfYear = today.startOf('year');
-  const endOfYear = today.endOf('year');
-
-  return {
-    start: startOfYear.format('YYYY-MM-DD'),
-    end: endOfYear.format('YYYY-MM-DD'),
-  };
+  return getRangeForReferenceDate('yearly', dayjs());
 }
 
 /**
  * Get the date range for a specific time period
  */
 export function getDateRangeForPeriod(period: TimePeriod): DateRange {
-  switch (period) {
-    case 'daily':
-      return getDailyRange();
-    case 'weekly':
-      return getWeeklyRange();
-    case 'monthly':
-      return getMonthlyRange();
-    case 'yearly':
-      return getYearlyRange();
-  }
+  return getRangeForReferenceDate(period, dayjs());
 }
 
+/**
+ * Get the preceding or following calendar period containing a date range.
+ */
+export function getAdjacentDateRange(
+  period: TimePeriod,
+  startDate: string,
+  direction: 'previous' | 'next',
+): DateRange {
+  const referenceDate = dayjs(startDate, 'YYYY-MM-DD', true);
+  if (!referenceDate.isValid()) {
+    throw new Error(`Invalid start date: ${startDate}. Use YYYY-MM-DD format.`);
+  }
+
+  const adjacentReferenceDate = referenceDate.add(
+    direction === 'previous' ? -1 : 1,
+    period === 'daily'
+      ? 'day'
+      : (period.slice(0, -2) as 'week' | 'month' | 'year'),
+  );
+
+  return getRangeForReferenceDate(period, adjacentReferenceDate);
+}
 /**
  * Validate a date string in YYYY-MM-DD format
  */
@@ -98,6 +104,16 @@ export function getDateRangeDescription(
   startDate: string,
   endDate: string,
 ): string {
+  if (startDate && !endDate) {
+    return `from ${dayjs(startDate).format('MMM D, YYYY')}`;
+  }
+  if (!startDate && endDate) {
+    return `through ${dayjs(endDate).format('MMM D, YYYY')}`;
+  }
+  if (!startDate && !endDate) {
+    return 'all time';
+  }
+
   const start = dayjs(startDate);
   const end = dayjs(endDate);
 
@@ -147,17 +163,30 @@ export function validateAndResolveDateRange(
     return {startDate: range.start, endDate: range.end};
   }
 
-  if (startDate && endDate) {
+  let resolvedStart = '';
+  let resolvedEnd = '';
+
+  if (startDate !== undefined) {
     if (!isValidDateString(startDate)) {
       throw new Error(
         `Invalid start date: ${startDate}. Use YYYY-MM-DD format.`,
       );
     }
+    resolvedStart = startDate;
+  }
+
+  if (endDate !== undefined) {
     if (!isValidDateString(endDate)) {
       throw new Error(`Invalid end date: ${endDate}. Use YYYY-MM-DD format.`);
     }
-    return {startDate, endDate};
+    resolvedEnd = endDate;
   }
 
-  return {startDate: '', endDate: ''};
+  if (resolvedStart && resolvedEnd && resolvedStart > resolvedEnd) {
+    throw new Error(
+      `Start date (${resolvedStart}) must be on or before end date (${resolvedEnd}).`,
+    );
+  }
+
+  return {startDate: resolvedStart, endDate: resolvedEnd};
 }

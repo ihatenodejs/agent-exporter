@@ -18,7 +18,8 @@ export function normalizeAndLogError(
 ): Error {
   const normalizedError =
     error instanceof Error ? error : new Error(String(error));
-  console.error(`${prefix} ${context}:`, normalizedError.message);
+  const heading = prefix ? `${prefix} ${context}` : context;
+  console.error(`${heading}:`, normalizedError.message);
   if (normalizedError.stack) {
     console.error(normalizedError.stack);
   }

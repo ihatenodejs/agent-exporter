@@ -19,31 +19,18 @@
 
 ### Codex Provider
 
-- Requires `@ccusage/codex` package to be available via bunx
-- Reads data directly from Codex's usage tracking
+- Requires `ccusage` CLI (or `bunx` to run `ccusage`) to be available in PATH
+- Reads data via `ccusage codex daily --json` from Codex's local session logs
 - Supports all Codex models including GPT-5, GPT-5-Codex, etc.
 - Includes reasoning tokens and cached input tokens
-- Provides accurate costs directly from Codex
-- No additional configuration needed if you're already using Codex
-
-### Antigravity Provider
-
-- Reads local per-conversation SQLite databases from `~/.gemini/antigravity-cli/conversations/`
-- Imports invocation-level input, output, cache-read, and cache-write token data
-- Estimates API-equivalent cost when model pricing is available
+- Preserves `ccusage` cost estimates (including speed tiers) with pricing fallback
+- Note: Do not enable both `ccusage` and `codex` harnesses together if `ccusage` already includes Codex in its unified report, as this will double-count Codex usage
 
 ### Oh My Pi Provider
 
 - Reads local Oh My Pi session usage data
 - Includes input, output, reasoning, cache-read, and cache-write token data
 - Preserves recorded costs when available and otherwise uses the bundled catalog
-
-### Qwen Provider
-
-- Fetches usage data from Alibaba's Qwen models
-- Supports Qwen model family including Qwen-Max, Qwen-Plus, etc.
-- Includes comprehensive token tracking
-- Requires API access to be configured
 
 ## Provider Data Types
 
@@ -156,8 +143,6 @@ After implementing your adapter, update the CLI integration in `src/cli.ts`:
 ```typescript
 const HARNESS_NAMES = [
   'opencode',
-  'qwen',
-  'antigravity',
   'ccusage',
   'codex',
   'oh-my-pi',
@@ -170,8 +155,6 @@ const HARNESS_NAMES = [
 ```typescript
 const createProviderAdapter: Record<HarnessName, () => ProviderAdapter> = {
   opencode: () => new OpenCodeAdapter(),
-  qwen: () => new QwenAdapter(),
-  antigravity: () => new AntigravityAdapter(),
   ccusage: () => new CCUsageAdapter(),
   codex: () => new CodexAdapter(),
   'oh-my-pi': () => new OhMyPiAdapter(),

@@ -1,7 +1,7 @@
 /**
- * Fallback pricing database for models not found in @pydantic/genai-prices
+ * Fallback pricing database for models not found in LiteLLM pricing data
  *
- * This serves as a secondary source when genai-prices doesn't have pricing data.
+ * This serves as a secondary source when LiteLLM doesn't have pricing data.
  * Prices are per million (1M) tokens.
  */
 
@@ -30,27 +30,7 @@ export interface FallbackModelPrice {
  * Add models here that are not available in genai-prices or have custom pricing.
  */
 export const FALLBACK_PRICES: FallbackModelPrice[] = [
-  // GLM Models (ZhipuAI)
-  {
-    model: 'glm-4.6',
-    inputPer1M: 0.6,
-    outputPer1M: 2.2,
-    cacheReadPer1M: 0.11,
-  },
-  {
-    model: 'glm-4.5',
-    inputPer1M: 0.35,
-    outputPer1M: 1.55,
-    cacheReadPer1M: 0.11,
-  },
-  {
-    model: 'glm-4.5-air',
-    inputPer1M: 0.2,
-    outputPer1M: 1.1,
-    cacheReadPer1M: 0.03,
-  },
-
-  // MiMo Models (Xiaomi)
+  // MiMo Models (Xiaomi) - regex patterns for dated/variant suffixes
   {
     model: 'mimo-v2.5-pro',
     modelPattern: /^mimo-v2\.5-pro.*$/i,
@@ -78,20 +58,6 @@ export const FALLBACK_PRICES: FallbackModelPrice[] = [
   },
 
   // Gemini Models (Google)
-  {
-    model: 'gemini-2.5-pro',
-    inputPer1M: 1.25,
-    outputPer1M: 10,
-    cacheReadPer1M: 0.125,
-    cacheWritePer1M: 1.625,
-  },
-  {
-    model: 'gemini-2.5-flash',
-    inputPer1M: 0.3,
-    outputPer1M: 2.5,
-    cacheReadPer1M: 0.03,
-    cacheWritePer1M: 0.3833,
-  },
   {
     model: 'gemini-2.5-pro-preview-06-05',
     inputPer1M: 1.25,
@@ -127,13 +93,30 @@ export function findFallbackPrice(
   );
   if (patternMatch) return patternMatch;
 
+  if (!modelName.trim()) {
+    return null;
+  }
+
   const lowerModelName = modelName.toLowerCase();
-  const partialMatch = FALLBACK_PRICES.find(
-    (p) =>
-      p.model.toLowerCase().includes(lowerModelName) ||
-      lowerModelName.includes(p.model.toLowerCase()),
+  let longestMatch: FallbackModelPrice | null = null;
+  let longestLength = -1;
+
+  for (const price of FALLBACK_PRICES) {
+    const fallbackModelLower = price.model.toLowerCase();
+    if (lowerModelName.includes(fallbackModelLower)) {
+      if (fallbackModelLower.length > longestLength) {
+        longestMatch = price;
+        longestLength = fallbackModelLower.length;
+      }
+    }
+  }
+
+  if (longestMatch) return longestMatch;
+
+  const reverseMatch = FALLBACK_PRICES.find((p) =>
+    p.model.toLowerCase().includes(lowerModelName),
   );
-  if (partialMatch) return partialMatch;
+  if (reverseMatch) return reverseMatch;
 
   return null;
 }

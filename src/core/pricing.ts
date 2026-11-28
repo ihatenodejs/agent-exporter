@@ -1,13 +1,20 @@
-import bundledModels from '@oh-my-pi/pi-catalog/models.json';
-import {calcPrice} from '@pydantic/genai-prices';
+import {findFallbackPrice} from './database/prices';
 
-import {findFallbackPrice, type FallbackModelPrice} from './database/prices';
+export const LITELLM_PRICING_URL =
+  'https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json';
 
 export interface ModelPricing {
   inputPer1M: number;
   outputPer1M: number;
   cacheWritePer1M: number;
   cacheReadPer1M: number;
+}
+
+export interface CachedModelPricing extends ModelPricing {
+  model: string;
+  providerName?: string;
+  litellmModel?: string;
+  updatedAt: number;
 }
 
 export interface CalculatedCost {
@@ -18,106 +25,281 @@ export interface CalculatedCost {
   cacheReadCost: number;
   providerName?: string;
   modelName?: string;
-  source: 'genai-prices' | 'fallback' | 'none';
+  source: 'litellm' | 'fallback' | 'none';
 }
 
-const isTieredPrice = (value: unknown): value is {base: number} =>
-  typeof value === 'object' &&
-  value !== null &&
-  'base' in value &&
-  typeof value.base === 'number';
+export interface LiteLlmRawEntry {
+  input_cost_per_token?: unknown;
+  output_cost_per_token?: unknown;
+  cache_creation_input_token_cost?: unknown;
+  cache_read_input_token_cost?: unknown;
+  litellm_provider?: unknown;
+  mode?: unknown;
+}
 
-function extractPrice(value: unknown): number {
-  if (typeof value === 'number') {
+const litellmPricingCache = new Map<string, CachedModelPricing>();
+
+const PREFERRED_PROVIDER_PREFIXES = [
+  'openai/',
+  'anthropic/',
+  'gemini/',
+  'vertex_ai/',
+  'xai/',
+  'zai/',
+  'deepseek/',
+  'mistral/',
+  'groq/',
+  'cohere/',
+  'together_ai/',
+  'fireworks_ai/',
+  'openrouter/',
+];
+
+const NON_TEXT_MODES = new Set([
+  'image_generation',
+  'audio_transcription',
+  'audio_speech',
+  'embedding',
+  'rerank',
+  'moderation',
+]);
+
+const toFiniteNonNegativeNumber = (value: unknown): number | null => {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
     return value;
   }
+  return null;
+};
 
-  if (typeof value === 'string') {
-    const parsed = Number(value);
-    return Number.isFinite(parsed) ? parsed : 0;
+const toPer1M = (perToken: number): number =>
+  Number((perToken * 1_000_000).toPrecision(12));
+
+const isValidLiteLlmEntry = (entry: unknown): entry is LiteLlmRawEntry => {
+  if (typeof entry !== 'object' || entry === null) {
+    return false;
+  }
+  const record = entry as LiteLlmRawEntry;
+  return (
+    toFiniteNonNegativeNumber(record.input_cost_per_token) !== null ||
+    toFiniteNonNegativeNumber(record.output_cost_per_token) !== null
+  );
+};
+
+const scoreCandidateKey = (key: string, entry: LiteLlmRawEntry): number => {
+  let score = 0;
+  const mode = typeof entry.mode === 'string' ? entry.mode : undefined;
+  if (mode === 'chat' || mode === 'responses' || mode === 'completion') {
+    score += 100;
+  } else if (mode && NON_TEXT_MODES.has(mode)) {
+    score -= 100;
   }
 
-  if (isTieredPrice(value)) {
-    return value.base;
+  const slashIndex = key.indexOf('/');
+  if (slashIndex === -1) {
+    score += 50;
+  } else {
+    const prefixIndex = PREFERRED_PROVIDER_PREFIXES.findIndex((prefix) =>
+      key.startsWith(prefix),
+    );
+    if (prefixIndex !== -1) {
+      score += 40 - prefixIndex;
+    }
   }
 
-  return 0;
-}
+  return score;
+};
 
-function calculateFromFallback(
-  fallbackPrice: FallbackModelPrice,
-  inputTokens: number,
-  outputTokens: number,
-  cacheCreationTokens: number,
-  cacheReadTokens: number,
-): number {
-  const inputCost = (inputTokens / 1_000_000) * fallbackPrice.inputPer1M;
-  const outputCost = (outputTokens / 1_000_000) * fallbackPrice.outputPer1M;
-  const cacheWriteCost =
-    (cacheCreationTokens / 1_000_000) * (fallbackPrice.cacheWritePer1M ?? 0);
-  const cacheReadCost =
-    (cacheReadTokens / 1_000_000) * (fallbackPrice.cacheReadPer1M ?? 0);
+const pickBestLiteLlmKey = (
+  data: Record<string, unknown>,
+  candidates: string[],
+): string | null => {
+  let bestKey: string | null = null;
+  let bestScore = -Infinity;
 
-  return inputCost + outputCost + cacheWriteCost + cacheReadCost;
-}
+  for (const key of candidates) {
+    const entry = data[key];
+    if (!isValidLiteLlmEntry(entry)) {
+      continue;
+    }
+    const score = scoreCandidateKey(key, entry);
+    if (score > bestScore) {
+      bestScore = score;
+      bestKey = key;
+    }
+  }
 
-interface BundledModel {
-  cost: {
-    input: number;
-    output: number;
-    cacheRead: number;
-    cacheWrite: number;
-  };
-}
+  return bestKey;
+};
 
-const getBundledModels = (): Partial<
-  Record<string, Record<string, BundledModel>>
-> => bundledModels;
-
-const getBundledModel = (
-  provider: string,
+const findLiteLlmKeyForModel = (
+  data: Record<string, unknown>,
+  allKeys: string[],
   model: string,
-): BundledModel | undefined => getBundledModels()[provider]?.[model];
-
-const hasCatalogCost = (
-  bundledModel: BundledModel | undefined,
-): bundledModel is BundledModel =>
-  bundledModel !== undefined &&
-  (bundledModel.cost.input !== 0 ||
-    bundledModel.cost.output !== 0 ||
-    bundledModel.cost.cacheRead !== 0 ||
-    bundledModel.cost.cacheWrite !== 0);
-
-export function calculateOhMyPiCatalogCost(
-  provider: string,
-  model: string,
-  inputTokens: number,
-  outputTokens: number,
-  cacheCreationTokens: number,
-  cacheReadTokens: number,
-): number | null {
-  let bundledModel = getBundledModel(provider, model);
-
-  if (!hasCatalogCost(bundledModel) && provider === 'openai-codex') {
-    bundledModel = getBundledModel('openai', model);
-  }
-
-  if (!hasCatalogCost(bundledModel)) {
+): string | null => {
+  const trimmed = model.trim();
+  if (!trimmed) {
     return null;
   }
 
-  const {input, output, cacheRead, cacheWrite} = bundledModel.cost;
-  return (
-    (input * inputTokens +
-      output * outputTokens +
-      cacheRead * cacheReadTokens +
-      cacheWrite * cacheCreationTokens) /
-    1_000_000
-  );
+  if (isValidLiteLlmEntry(data[trimmed])) {
+    return trimmed;
+  }
+
+  const shortModel = trimmed.includes('/')
+    ? trimmed.slice(trimmed.lastIndexOf('/') + 1)
+    : trimmed;
+
+  if (shortModel !== trimmed && isValidLiteLlmEntry(data[shortModel])) {
+    return shortModel;
+  }
+
+  const lowerTrimmed = trimmed.toLowerCase();
+  const lowerShort = shortModel.toLowerCase();
+
+  const suffixMatches = allKeys.filter((key) => {
+    const lowerKey = key.toLowerCase();
+    return (
+      lowerKey === lowerTrimmed ||
+      lowerKey === lowerShort ||
+      lowerKey.endsWith(`/${lowerTrimmed}`) ||
+      lowerKey.endsWith(`/${lowerShort}`)
+    );
+  });
+
+  const bestSuffix = pickBestLiteLlmKey(data, suffixMatches);
+  if (bestSuffix) {
+    return bestSuffix;
+  }
+
+  const bedrockMatches = allKeys.filter((key) => {
+    const lowerKey = key.toLowerCase();
+    return (
+      lowerKey.endsWith(`.${lowerShort}-v1:0`) ||
+      lowerKey.endsWith(`.${lowerShort}`)
+    );
+  });
+
+  return pickBestLiteLlmKey(data, bedrockMatches);
+};
+
+/**
+ * Extract CachedModelPricing entries from a raw LiteLLM pricing object
+ * for only the models the user has used.
+ */
+export function resolveLiteLlmPricingForModels(
+  litellmData: Record<string, unknown>,
+  models: Iterable<string>,
+  updatedAt = Date.now(),
+): CachedModelPricing[] {
+  const allKeys = Object.keys(litellmData);
+  const resolved: CachedModelPricing[] = [];
+  const seen = new Set<string>();
+
+  for (const rawModel of models) {
+    const model = rawModel.trim();
+    if (!model || seen.has(model)) {
+      continue;
+    }
+    seen.add(model);
+
+    const matchedKey = findLiteLlmKeyForModel(litellmData, allKeys, model);
+    if (!matchedKey) {
+      continue;
+    }
+
+    const entry = litellmData[matchedKey];
+    if (!isValidLiteLlmEntry(entry)) {
+      continue;
+    }
+
+    const inputPer1M = toPer1M(
+      toFiniteNonNegativeNumber(entry.input_cost_per_token) ?? 0,
+    );
+    const outputPer1M = toPer1M(
+      toFiniteNonNegativeNumber(entry.output_cost_per_token) ?? 0,
+    );
+    const cacheWritePer1M = toPer1M(
+      toFiniteNonNegativeNumber(entry.cache_creation_input_token_cost) ?? 0,
+    );
+    const cacheReadPer1M = toPer1M(
+      toFiniteNonNegativeNumber(entry.cache_read_input_token_cost) ?? 0,
+    );
+
+    resolved.push({
+      model,
+      inputPer1M,
+      outputPer1M,
+      cacheWritePer1M,
+      cacheReadPer1M,
+      providerName:
+        typeof entry.litellm_provider === 'string'
+          ? entry.litellm_provider
+          : undefined,
+      litellmModel: matchedKey,
+      updatedAt,
+    });
+  }
+
+  return resolved;
 }
 
-const getPricingProviderId = (providerId?: string): string | undefined =>
-  providerId === 'oh-my-pi' ? undefined : providerId;
+/**
+ * Replace the in-memory pricing cache with the provided entries.
+ */
+export function hydratePricingCache(
+  entries: Iterable<CachedModelPricing>,
+): void {
+  litellmPricingCache.clear();
+  for (const entry of entries) {
+    litellmPricingCache.set(entry.model, entry);
+  }
+}
+
+/**
+ * Clear the in-memory pricing cache.
+ */
+export function clearPricingCache(): void {
+  litellmPricingCache.clear();
+}
+
+/**
+ * Return the number of models currently cached in memory.
+ */
+export function getCachedPricingCount(): number {
+  return litellmPricingCache.size;
+}
+
+const getPricingProviderId = (providerId?: string): string | undefined => {
+  if (providerId === 'oh-my-pi') {
+    return undefined;
+  }
+  if (providerId === 'codex') {
+    return 'openai';
+  }
+  return providerId;
+};
+
+const computeCostBreakdown = (
+  pricing: ModelPricing,
+  inputTokens: number,
+  outputTokens: number,
+  cacheCreationTokens: number,
+  cacheReadTokens: number,
+): Omit<CalculatedCost, 'providerName' | 'modelName' | 'source'> => {
+  const inputCost = (inputTokens / 1_000_000) * pricing.inputPer1M;
+  const outputCost = (outputTokens / 1_000_000) * pricing.outputPer1M;
+  const cacheWriteCost =
+    (cacheCreationTokens / 1_000_000) * pricing.cacheWritePer1M;
+  const cacheReadCost = (cacheReadTokens / 1_000_000) * pricing.cacheReadPer1M;
+
+  return {
+    totalCost: inputCost + outputCost + cacheWriteCost + cacheReadCost,
+    inputCost,
+    outputCost,
+    cacheWriteCost,
+    cacheReadCost,
+  };
+};
 
 export function calculateCost(
   model: string,
@@ -127,66 +309,65 @@ export function calculateCost(
   cacheReadTokens: number,
   providerId?: string,
 ): number {
+  return calculateDetailedCost(
+    model,
+    inputTokens,
+    outputTokens,
+    cacheCreationTokens,
+    cacheReadTokens,
+    providerId,
+  ).totalCost;
+}
+
+interface ResolvedModelPricing {
+  pricing: ModelPricing;
+  providerName?: string;
+  modelName: string;
+  source: 'litellm' | 'fallback';
+}
+
+const resolveModelPricing = (
+  model: string,
+  providerId?: string,
+): ResolvedModelPricing | null => {
   if (!model || model.trim() === '') {
-    return 0;
-  }
-  if (providerId === 'antigravity') {
-    const catalogCost = calculateOhMyPiCatalogCost(
-      'google-antigravity',
-      model,
-      inputTokens,
-      outputTokens,
-      cacheCreationTokens,
-      cacheReadTokens,
-    );
-    if (catalogCost !== null) {
-      return catalogCost;
-    }
+    return null;
   }
 
-  const usage = {
-    input_tokens: inputTokens,
-    output_tokens: outputTokens,
-  };
+  const cached =
+    litellmPricingCache.get(model) ?? litellmPricingCache.get(model.trim());
+  if (cached) {
+    return {
+      pricing: {
+        inputPer1M: cached.inputPer1M,
+        outputPer1M: cached.outputPer1M,
+        cacheWritePer1M: cached.cacheWritePer1M,
+        cacheReadPer1M: cached.cacheReadPer1M,
+      },
+      providerName: cached.providerName,
+      modelName: cached.litellmModel ?? cached.model,
+      source: 'litellm',
+    };
+  }
 
   const pricingProviderId = getPricingProviderId(providerId);
-  const result = calcPrice(
-    usage,
-    model,
-    pricingProviderId ? {providerId: pricingProviderId} : undefined,
-  );
-
-  if (result) {
-    let totalCost = result.total_price;
-
-    if (cacheCreationTokens > 0 || cacheReadTokens > 0) {
-      const prices = result.model.prices;
-      if (!Array.isArray(prices) && 'cache_write_mtok' in prices) {
-        const cacheWritePrice = extractPrice(prices.cache_write_mtok);
-        const cacheReadPrice = extractPrice(prices.cache_read_mtok);
-        const cacheWriteCost =
-          (cacheCreationTokens / 1_000_000) * cacheWritePrice;
-        const cacheReadCost = (cacheReadTokens / 1_000_000) * cacheReadPrice;
-        totalCost += cacheWriteCost + cacheReadCost;
-      }
-    }
-
-    return totalCost;
-  }
-
   const fallbackPrice = findFallbackPrice(model, pricingProviderId);
   if (fallbackPrice) {
-    return calculateFromFallback(
-      fallbackPrice,
-      inputTokens,
-      outputTokens,
-      cacheCreationTokens,
-      cacheReadTokens,
-    );
+    return {
+      pricing: {
+        inputPer1M: fallbackPrice.inputPer1M,
+        outputPer1M: fallbackPrice.outputPer1M,
+        cacheWritePer1M: fallbackPrice.cacheWritePer1M ?? 0,
+        cacheReadPer1M: fallbackPrice.cacheReadPer1M ?? 0,
+      },
+      providerName: fallbackPrice.provider,
+      modelName: fallbackPrice.model,
+      source: 'fallback',
+    };
   }
 
-  return 0;
-}
+  return null;
+};
 
 export function calculateDetailedCost(
   model: string,
@@ -196,79 +377,29 @@ export function calculateDetailedCost(
   cacheReadTokens: number,
   providerId?: string,
 ): CalculatedCost {
-  if (!model || model.trim() === '') {
+  const resolved = resolveModelPricing(model, providerId);
+  if (!resolved) {
     return {
+      totalCost: 0,
       inputCost: 0,
       outputCost: 0,
       cacheWriteCost: 0,
       cacheReadCost: 0,
-      totalCost: 0,
       source: 'none',
     };
   }
 
-  const usage = {
-    input_tokens: inputTokens,
-    output_tokens: outputTokens,
-  };
-
-  const result = calcPrice(usage, model, providerId ? {providerId} : undefined);
-
-  if (result) {
-    const inputCost = result.input_price;
-    const outputCost = result.output_price;
-
-    let cacheWriteCost = 0;
-    let cacheReadCost = 0;
-
-    const prices = result.model.prices;
-    if (!Array.isArray(prices) && 'cache_write_mtok' in prices) {
-      const cacheWritePrice = extractPrice(prices.cache_write_mtok);
-      const cacheReadPrice = extractPrice(prices.cache_read_mtok);
-      cacheWriteCost = (cacheCreationTokens / 1_000_000) * cacheWritePrice;
-      cacheReadCost = (cacheReadTokens / 1_000_000) * cacheReadPrice;
-    }
-
-    return {
-      totalCost: inputCost + outputCost + cacheWriteCost + cacheReadCost,
-      inputCost,
-      outputCost,
-      cacheWriteCost,
-      cacheReadCost,
-      providerName: result.provider.name,
-      modelName: result.model.name,
-      source: 'genai-prices',
-    };
-  }
-
-  const fallbackPrice = findFallbackPrice(model, providerId);
-  if (fallbackPrice) {
-    const inputCost = (inputTokens / 1_000_000) * fallbackPrice.inputPer1M;
-    const outputCost = (outputTokens / 1_000_000) * fallbackPrice.outputPer1M;
-    const cacheWriteCost =
-      (cacheCreationTokens / 1_000_000) * (fallbackPrice.cacheWritePer1M ?? 0);
-    const cacheReadCost =
-      (cacheReadTokens / 1_000_000) * (fallbackPrice.cacheReadPer1M ?? 0);
-
-    return {
-      totalCost: inputCost + outputCost + cacheWriteCost + cacheReadCost,
-      inputCost,
-      outputCost,
-      cacheWriteCost,
-      cacheReadCost,
-      providerName: fallbackPrice.provider,
-      modelName: fallbackPrice.model,
-      source: 'fallback',
-    };
-  }
-
   return {
-    totalCost: 0,
-    inputCost: 0,
-    outputCost: 0,
-    cacheWriteCost: 0,
-    cacheReadCost: 0,
-    source: 'none',
+    ...computeCostBreakdown(
+      resolved.pricing,
+      inputTokens,
+      outputTokens,
+      cacheCreationTokens,
+      cacheReadTokens,
+    ),
+    providerName: resolved.providerName,
+    modelName: resolved.modelName,
+    source: resolved.source,
   };
 }
 
@@ -276,42 +407,5 @@ export function getModelPricing(
   model: string,
   providerId?: string,
 ): ModelPricing | null {
-  if (!model || model.trim() === '') {
-    return null;
-  }
-
-  const testUsage = {
-    input_tokens: 1_000_000,
-    output_tokens: 1_000_000,
-  };
-
-  const result = calcPrice(
-    testUsage,
-    model,
-    providerId ? {providerId} : undefined,
-  );
-
-  if (result) {
-    const prices = result.model.prices;
-    if (!Array.isArray(prices) && 'input_mtok' in prices) {
-      return {
-        inputPer1M: extractPrice(prices.input_mtok),
-        outputPer1M: extractPrice(prices.output_mtok),
-        cacheWritePer1M: extractPrice(prices.cache_write_mtok),
-        cacheReadPer1M: extractPrice(prices.cache_read_mtok),
-      };
-    }
-  }
-
-  const fallbackPrice = findFallbackPrice(model, providerId);
-  if (fallbackPrice) {
-    return {
-      inputPer1M: fallbackPrice.inputPer1M,
-      outputPer1M: fallbackPrice.outputPer1M,
-      cacheWritePer1M: fallbackPrice.cacheWritePer1M ?? 0,
-      cacheReadPer1M: fallbackPrice.cacheReadPer1M ?? 0,
-    };
-  }
-
-  return null;
+  return resolveModelPricing(model, providerId)?.pricing ?? null;
 }

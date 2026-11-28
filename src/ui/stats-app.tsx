@@ -1,6 +1,7 @@
 import chalk from 'chalk';
 import {Box, Text} from 'ink';
 
+import {getModelDisplayName} from '../core/database/model-labels';
 import {
   formatCount,
   formatTokens,
@@ -11,7 +12,6 @@ import {
   currencyFormatter,
 } from './formatters';
 import {Table, type TableRow} from './Table';
-import {getModelDisplayName} from '../core/database/model-labels';
 
 import type {AggregatedUsageRow, UsageSummary} from '../core/statistics';
 import type {ReactElement, ReactNode} from 'react';

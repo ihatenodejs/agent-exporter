@@ -35,3 +35,15 @@ export const formatCurrency = (value: number): string =>
   value === 0
     ? chalk.gray(currencyFormatter.format(0))
     : chalk.green(currencyFormatter.format(value));
+
+export const compactNumberFormatter = new Intl.NumberFormat('en-US', {
+  notation: 'compact',
+  maximumFractionDigits: 1,
+});
+
+export const formatCompactTokens = (value: number): string => {
+  if (!Number.isFinite(value) || value <= 0) {
+    return '0';
+  }
+  return compactNumberFormatter.format(value);
+};

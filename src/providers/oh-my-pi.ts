@@ -6,7 +6,7 @@ import {z} from 'zod';
 
 import {normalizeAndLogError} from '../core/error-utils';
 import {getDirectories, getFiles, pathExists} from '../core/fs-utils';
-import {calculateCost, calculateOhMyPiCatalogCost} from '../core/pricing';
+import {calculateCost} from '../core/pricing';
 
 import type {MessagesProviderAdapter, UnifiedMessage} from '../core/types';
 
@@ -157,26 +157,17 @@ export class OhMyPiAdapter implements MessagesProviderAdapter {
                   continue;
                 }
 
-                const catalogCost = calculateOhMyPiCatalogCost(
-                  message.provider,
-                  message.model,
-                  usage.input,
-                  usage.output,
-                  usage.cacheWrite,
-                  usage.cacheRead,
-                );
                 const cost =
                   providedCost !== undefined && providedCost !== 0
                     ? providedCost
-                    : (catalogCost ??
-                      calculateCost(
+                    : calculateCost(
                         message.model,
                         usage.input,
                         usage.output,
                         usage.cacheWrite,
                         usage.cacheRead,
                         message.provider,
-                      ));
+                      );
 
                 unifiedMessages.push({
                   id: assistantEntry.id,

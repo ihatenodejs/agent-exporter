@@ -2,21 +2,12 @@ import {copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'fs';
 import {tmpdir} from 'os';
 import {join} from 'path';
 
-import {describe, expect, it, mock} from 'bun:test';
+import {afterEach, describe, expect, it} from 'bun:test';
 
+import {clearPricingCache, hydratePricingCache} from '../../core/pricing';
 import {OhMyPiAdapter} from '../oh-my-pi';
 
 const fixturePath = join(import.meta.dir, 'fixtures', 'oh-my-pi-session.jsonl');
-
-await mock.module('@oh-my-pi/pi-catalog/models.json', () => ({
-  default: {
-    'google-antigravity': {
-      'gemini-3.6-flash': {
-        cost: {input: 3, output: 4.5, cacheRead: 1.65, cacheWrite: 0},
-      },
-    },
-  },
-}));
 
 const createOhMyPiSession = (root: string): void => {
   const sessionDirectory = join(root, '-fixture');
@@ -40,6 +31,10 @@ const createZeroCostCatalogSession = (root: string): void => {
 };
 
 describe('OhMyPiAdapter', () => {
+  afterEach(() => {
+    clearPricingCache();
+  });
+
   it('returns no messages when the sessions root is absent', async () => {
     const tempRoot = mkdtempSync(join(tmpdir(), 'oh-my-pi-sessions-'));
     try {
@@ -79,7 +74,18 @@ describe('OhMyPiAdapter', () => {
     }
   });
 
-  it('prices zero-cost assistant entries from the Oh My Pi catalog', async () => {
+  it('prices zero-cost assistant entries from cached LiteLLM pricing', async () => {
+    hydratePricingCache([
+      {
+        model: 'gemini-3.6-flash',
+        inputPer1M: 0.5,
+        outputPer1M: 4,
+        cacheWritePer1M: 0,
+        cacheReadPer1M: 0.075,
+        updatedAt: Date.now(),
+      },
+    ]);
+
     const tempRoot = mkdtempSync(join(tmpdir(), 'oh-my-pi-sessions-'));
     try {
       createZeroCostCatalogSession(tempRoot);
@@ -88,7 +94,7 @@ describe('OhMyPiAdapter', () => {
       const messages = await adapter.fetchMessages();
 
       expect(messages).toHaveLength(1);
-      expect(messages[0]?.cost).toBe(9.15);
+      expect(messages[0]?.cost).toBe(4.575);
     } finally {
       rmSync(tempRoot, {recursive: true, force: true});
     }

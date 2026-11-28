@@ -15,14 +15,17 @@ As I do not use all of these harnesses, I cannot maintain all of them at once. P
 ### Priority Support
 
 - Oh My Pi
+
+### Supported
+
 - OpenCode
-- Antigravity CLI
-
-### Legacy Support
-
+- Codex (via `ccusage codex`)
 - Claude Code (via `ccusage`)
-- Codex (via `@ccusage/codex`)
-- Qwen CLI (likely broken)
+
+### Discontinued
+
+- Antigravity CLI (view only; removed for ban risk)
+- Qwen CLI (view only)
 
 ## License
 

@@ -1,20 +1,20 @@
 import chalk from 'chalk';
-import {Box, Text, useApp, useInput, useStdout} from 'ink';
+import {Box, Text, useApp, useInput, useWindowSize} from 'ink';
 import {useState, useEffect, useCallback, useMemo, useRef} from 'react';
 
+import {getModelDisplayName} from '../core/database/model-labels';
 import {
+  formatCompactTokens,
   formatCount,
   formatTokens,
   formatCurrency,
-  integerFormatter,
-  decimalFormatter,
-  currencyFormatter,
 } from './formatters';
+import {PieChart} from './PieChart';
 import {Table, type TableRow} from './Table';
-import {getModelDisplayName} from '../core/database/model-labels';
 
 import type {TimePeriod} from '../core/date-utils';
 import type {UsageSummary} from '../core/statistics';
+import type {PieChartSlice} from './PieChart';
 import type {ReactElement} from 'react';
 
 type LayoutKey = '3x1' | '2x2' | '1x3';
@@ -30,19 +30,19 @@ const LAYOUT_OPTIONS: LayoutOption[] = [
   {
     key: '3x1',
     minWidth: 171,
-    minHeight: 40,
+    minHeight: 50,
     label: '3x1 (wide)',
   },
   {
     key: '2x2',
     minWidth: 119,
-    minHeight: 32,
+    minHeight: 42,
     label: '2x2 (balanced)',
   },
   {
     key: '1x3',
     minWidth: 72,
-    minHeight: 50,
+    minHeight: 62,
     label: '1x3 (tall)',
   },
 ];
@@ -76,11 +76,15 @@ interface DashboardProps {
     refreshIntervalSeconds?: number,
   ) => void;
   readonly onPeriodChange?: (period: TimePeriod) => void;
+  readonly onPeriodNavigate?: (direction: 'previous' | 'next') => void;
+  readonly canNavigatePrevious?: boolean;
+  readonly canNavigateNext?: boolean;
   readonly currentPeriod?: TimePeriod;
   readonly onExit: () => void;
   readonly lastUpdated: Date;
   readonly isSyncing?: boolean;
   readonly isLoading?: boolean;
+  readonly pricingWarning?: string | null;
 }
 
 export const Dashboard = ({
@@ -89,11 +93,15 @@ export const Dashboard = ({
   useRawLabels = false,
   onRefresh,
   onPeriodChange,
+  onPeriodNavigate,
+  canNavigatePrevious = false,
+  canNavigateNext = false,
   currentPeriod = 'monthly',
   onExit,
   lastUpdated,
   isSyncing = false,
   isLoading = false,
+  pricingWarning = null,
 }: DashboardProps): ReactElement => {
   const {exit} = useApp();
   const [autoRefresh, setAutoRefresh] = useState(true);
@@ -101,12 +109,9 @@ export const Dashboard = ({
   const [timeUntilRefresh, setTimeUntilRefresh] = useState(refreshInterval);
   const timeUntilRefreshRef = useRef(timeUntilRefresh);
   const [showHelp, setShowHelp] = useState(false);
-  const {stdout} = useStdout();
-  const [terminalSize, setTerminalSize] = useState(() => ({
-    width: stdout.columns || DEFAULT_LAYOUT.minWidth,
-    height: stdout.rows || DEFAULT_LAYOUT.minHeight,
-  }));
-  const {width: terminalWidth, height: terminalHeight} = terminalSize;
+  const {columns, rows} = useWindowSize();
+  const terminalWidth = columns > 0 ? columns : DEFAULT_LAYOUT.minWidth;
+  const terminalHeight = rows > 0 ? rows : DEFAULT_LAYOUT.minHeight;
 
   const layoutStates = useMemo(() => {
     return LAYOUT_OPTIONS.map((option) => {
@@ -126,6 +131,12 @@ export const Dashboard = ({
   const isWideLayout = activeLayoutInfo?.key === '3x1';
   const isGridLayout = activeLayoutInfo?.key === '2x2';
 
+  const updateRefreshInterval = useCallback((newInterval: number) => {
+    setRefreshInterval(newInterval);
+    timeUntilRefreshRef.current = newInterval;
+    setTimeUntilRefresh(newInterval);
+  }, []);
+
   const handleRefresh = useCallback(
     (isManualRefresh = false) => {
       onRefresh(isManualRefresh, refreshInterval);
@@ -144,6 +155,21 @@ export const Dashboard = ({
     const nextPeriod = periods[nextIndex];
     onPeriodChange(nextPeriod);
   }, [onPeriodChange, currentPeriod]);
+
+  const handlePeriodNavigate = useCallback(
+    (direction: 'previous' | 'next') => {
+      if (
+        !onPeriodNavigate ||
+        (direction === 'previous' && !canNavigatePrevious) ||
+        (direction === 'next' && !canNavigateNext)
+      ) {
+        return;
+      }
+
+      onPeriodNavigate(direction);
+    },
+    [onPeriodNavigate, canNavigatePrevious, canNavigateNext],
+  );
 
   useInput((input, key) => {
     if (key.ctrl && input === 'c') {
@@ -166,37 +192,19 @@ export const Dashboard = ({
     } else if (input === 'a') {
       setAutoRefresh((prev) => !prev);
     } else if (input === '+') {
-      const newInterval = Math.min(300, refreshInterval + 10);
-      setRefreshInterval(newInterval);
-      timeUntilRefreshRef.current = newInterval;
-      setTimeUntilRefresh(newInterval);
+      updateRefreshInterval(Math.min(300, refreshInterval + 10));
     } else if (input === '-') {
-      const newInterval = Math.max(10, refreshInterval - 10);
-      setRefreshInterval(newInterval);
-      timeUntilRefreshRef.current = newInterval;
-      setTimeUntilRefresh(newInterval);
+      updateRefreshInterval(Math.max(10, refreshInterval - 10));
     } else if (input === 'p') {
       handlePeriodToggle();
+    } else if (key.leftArrow) {
+      handlePeriodNavigate('previous');
+    } else if (key.rightArrow) {
+      handlePeriodNavigate('next');
     } else if (input === '?') {
       setShowHelp(true);
     }
   });
-
-  useEffect(() => {
-    const handleResize = (): void => {
-      setTerminalSize({
-        width: stdout.columns || DEFAULT_LAYOUT.minWidth,
-        height: stdout.rows || DEFAULT_LAYOUT.minHeight,
-      });
-    };
-
-    stdout.on('resize', handleResize);
-
-    return () => {
-      stdout.off('resize', handleResize);
-      stdout.removeListener('resize', handleResize);
-    };
-  }, [stdout]);
 
   useEffect(() => {
     if (!autoRefresh || !hasActiveLayout) {
@@ -227,12 +235,8 @@ export const Dashboard = ({
     summary.modelRows.length > 0;
   const isDailyPeriod = currentPeriod === 'daily';
   const miniTableGap = isWideLayout ? 2 : 1;
-  const quickStatsGap = isWideLayout ? 2 : 1;
 
-  const headerCard = (
-    withMarginBottom: boolean,
-    includeTotals: boolean,
-  ): ReactElement => (
+  const headerCard = (withMarginBottom: boolean): ReactElement => (
     <Box
       flexDirection="column"
       borderStyle="round"
@@ -283,46 +287,11 @@ export const Dashboard = ({
           Next refresh: {autoRefresh ? `${timeUntilRefresh}s` : 'paused'}
         </Text>
       </Box>
-      {includeTotals ? (
-        <Box
-          flexDirection="column"
-          marginTop={1}
-        >
-          <Text
-            color="greenBright"
-            bold
-          >
-            {`Total Cost: ${currencyFormatter.format(summary.totals.totalCost)}`}
-          </Text>
-          <Text
-            color="cyan"
-            bold
-          >
-            {`Total Tokens: ${integerFormatter.format(summary.totals.totalTokens)}`}
-          </Text>
-          {!isDailyPeriod ? (
-            <>
-              <Text
-                color="yellowBright"
-                bold
-              >
-                {`Avg Daily Cost: ${currencyFormatter.format(summary.averageDailyCost)}`}
-              </Text>
-              <Text
-                color="magenta"
-                bold
-              >
-                {`Avg Daily Tokens: ${decimalFormatter.format(summary.averageDailyTokens)}`}
-              </Text>
-            </>
-          ) : null}
-        </Box>
-      ) : null}
     </Box>
   );
 
-  const headerPanelGrid = headerCard(false, true);
-  const headerPanelStacked = headerCard(false, true);
+  const headerPanelGrid = headerCard(false);
+  const headerPanelStacked = headerCard(false);
 
   const controlsCard = (withMarginBottom: boolean): ReactElement => (
     <Box
@@ -361,8 +330,15 @@ export const Dashboard = ({
           {chalk.bold(
             currentPeriod.charAt(0).toUpperCase() + currentPeriod.slice(1),
           )}
+          {'   '}
+          {canNavigatePrevious && canNavigateNext
+            ? `${chalk.bold('<-/->')} Prev/Next period`
+            : canNavigatePrevious
+              ? `${chalk.bold('<-')} Prev period`
+              : canNavigateNext
+                ? `${chalk.bold('->')} Next period`
+                : 'No adjacent periods available'}
         </Text>
-        <Text color="white">{chalk.bold('?')} Toggle help</Text>
         <Text color="red">{chalk.bold('Ctrl+C')} Exit</Text>
       </Box>
     </Box>
@@ -407,6 +383,9 @@ export const Dashboard = ({
           <Text color="blueBright">
             {chalk.bold('p')} Cycle time period (daily → weekly → monthly →
             yearly)
+          </Text>
+          <Text color="blueBright">
+            {chalk.bold('<-')} Previous period / {chalk.bold('->')} Next period
           </Text>
           <Text color="white">
             {chalk.bold('?')} Show or hide this help view
@@ -491,6 +470,90 @@ export const Dashboard = ({
       });
   }, [summary, useRawLabels]);
 
+  const tokenChartSlices = useMemo<PieChartSlice[]>(
+    () => [
+      {
+        id: 'input',
+        label: 'Input',
+        value: summary.totals.inputTokens,
+        formattedValue: formatCompactTokens(summary.totals.inputTokens),
+      },
+      {
+        id: 'output',
+        label: 'Output',
+        value: summary.totals.outputTokens,
+        formattedValue: formatCompactTokens(summary.totals.outputTokens),
+      },
+      {
+        id: 'cache-write',
+        label: 'Cache Write',
+        value: summary.totals.cacheCreationTokens,
+        formattedValue: formatCompactTokens(summary.totals.cacheCreationTokens),
+      },
+      {
+        id: 'cache-read',
+        label: 'Cache Read',
+        value: summary.totals.cacheReadTokens,
+        formattedValue: formatCompactTokens(summary.totals.cacheReadTokens),
+      },
+    ],
+    [summary.totals],
+  );
+
+  const providerChartSlices = useMemo<PieChartSlice[]>(
+    () =>
+      summary.providerRows.map((row) => ({
+        id: row.name,
+        label: row.name,
+        value: row.totalCost,
+      })),
+    [summary.providerRows],
+  );
+
+  const modelChartSlices = useMemo<PieChartSlice[]>(
+    () =>
+      summary.modelRows.map((row) => ({
+        id: row.name,
+        label: useRawLabels ? row.name : getModelDisplayName(row.name),
+        value: row.totalCost,
+      })),
+    [summary.modelRows, useRawLabels],
+  );
+
+  const showTokenChart = tokenChartSlices.some((slice) => slice.value > 0);
+  const showProviderChart = summary.providerRows.length >= 2;
+  const chartContentWidth = Math.max(1, terminalWidth - 2);
+  const wideAvailableWidth = Math.max(3, chartContentWidth - miniTableGap * 2);
+  const wideQuickStatsWidth = Math.floor(wideAvailableWidth * 0.3);
+  const wideProvidersWidth = Math.floor(wideAvailableWidth * 0.35);
+  const wideModelsWidth =
+    wideAvailableWidth - wideQuickStatsWidth - wideProvidersWidth;
+  const wideColumnWidths = [
+    wideQuickStatsWidth,
+    wideProvidersWidth,
+    wideModelsWidth,
+  ];
+  const maxChartsPerRow = isWideLayout || isGridLayout ? 3 : 2;
+  const visibleCharts = [
+    ...(showTokenChart
+      ? [{key: 'tokens-chart', title: 'Tokens', slices: tokenChartSlices}]
+      : []),
+    ...(showProviderChart
+      ? [
+          {
+            key: 'providers-chart',
+            title: 'Providers',
+            slices: providerChartSlices,
+          },
+        ]
+      : []),
+    {key: 'models-chart', title: 'Models', slices: modelChartSlices},
+  ];
+  const chartRows: (typeof visibleCharts)[] = [];
+  for (let index = 0; index < visibleCharts.length; index += maxChartsPerRow) {
+    chartRows.push(visibleCharts.slice(index, index + maxChartsPerRow));
+  }
+
   const miniTableSections: MiniTableSection[] = [
     {
       key: 'quick-stats-table',
@@ -528,17 +591,18 @@ export const Dashboard = ({
     miniTablesContent = (
       <Box
         flexDirection="row"
+        width={chartContentWidth}
         marginBottom={1}
       >
         {miniTableSections.map((section, index) => (
           <Box
             key={section.key}
             flexDirection="column"
-            flexGrow={1}
+            flexShrink={0}
             marginRight={
               index < miniTableSections.length - 1 ? miniTableGap : 0
             }
-            width={section.rowWidth}
+            width={wideColumnWidths[index]}
           >
             {section.title ? (
               <Text
@@ -729,7 +793,7 @@ export const Dashboard = ({
             flexGrow={1}
             marginRight={miniTableGap}
           >
-            {headerCard(false, false)}
+            {headerCard(false)}
           </Box>
           <Box
             flexDirection="column"
@@ -740,60 +804,128 @@ export const Dashboard = ({
         </Box>
       ) : null}
 
-      {/* Quick Stats */}
-      {isWideLayout ? (
-        <Box
-          flexDirection="row"
-          marginBottom={1}
-        >
-          <Box
-            flexDirection="column"
-            marginRight={quickStatsGap}
-            flexGrow={1}
-          >
-            <Text
-              key="total-cost-main"
-              color="greenBright"
-              bold
-            >
-              {`Total Cost: ${currencyFormatter.format(summary.totals.totalCost)}`}
-            </Text>
-            {!isDailyPeriod && (
-              <Text
-                key="avg-daily-cost-main"
-                color="yellowBright"
-                bold
-              >
-                {`Avg Daily Cost: ${currencyFormatter.format(summary.averageDailyCost)}`}
-              </Text>
-            )}
-          </Box>
-          <Box
-            flexDirection="column"
-            flexGrow={1}
-          >
-            <Text
-              key="total-tokens-main"
-              color="cyan"
-              bold
-            >
-              {`Total Tokens: ${integerFormatter.format(summary.totals.totalTokens)}`}
-            </Text>
-            {!isDailyPeriod && (
-              <Text
-                key="avg-daily-tokens-main"
-                color="magenta"
-                bold
-              >
-                {`Avg Daily Tokens: ${decimalFormatter.format(summary.averageDailyTokens)}`}
-              </Text>
-            )}
-          </Box>
+      {/* Mini Tables */}
+      {miniTablesContent}
+
+      {pricingWarning ? (
+        <Box marginBottom={1}>
+          <Text color="yellow">⚠ {pricingWarning}</Text>
         </Box>
       ) : null}
 
-      {/* Mini Tables */}
-      {miniTablesContent}
+      {/* Usage & Cost Charts */}
+      {(() => {
+        const wideColumns = [
+          {
+            key: 'tokens-chart',
+            title: 'Tokens',
+            slices: tokenChartSlices,
+            width: wideQuickStatsWidth,
+            visible: showTokenChart,
+          },
+          {
+            key: 'providers-chart',
+            title: 'Providers',
+            slices: providerChartSlices,
+            width: wideProvidersWidth,
+            visible: showProviderChart,
+          },
+          {
+            key: 'models-chart',
+            title: 'Models',
+            slices: modelChartSlices,
+            width: wideModelsWidth,
+            visible: true,
+          },
+        ];
+
+        const renderChartRow = (
+          rowCharts: {
+            key: string;
+            title: string;
+            slices: PieChartSlice[];
+            width: number;
+            visible: boolean;
+          }[],
+          rowKey: string,
+          align: 'left' | 'center',
+          marginBottom: number,
+        ): ReactElement => (
+          <Box
+            key={rowKey}
+            flexDirection="row"
+            width={chartContentWidth}
+            marginBottom={marginBottom}
+            overflow="hidden"
+          >
+            {rowCharts.map((chart, chartIndex) => {
+              const isLastInRow = chartIndex === rowCharts.length - 1;
+              return (
+                <Box
+                  key={chart.key}
+                  width={chart.width}
+                  flexShrink={0}
+                  marginRight={isLastInRow ? 0 : miniTableGap}
+                  overflow="hidden"
+                >
+                  {chart.visible ? (
+                    <PieChart
+                      slices={chart.slices}
+                      width={chart.width}
+                      title={chart.title}
+                      align={align}
+                      showLegend
+                      showPercentages
+                    />
+                  ) : null}
+                </Box>
+              );
+            })}
+          </Box>
+        );
+
+        if (isWideLayout) {
+          return renderChartRow(wideColumns, 'wide-chart-row', 'left', 1);
+        }
+
+        return (
+          <Box
+            flexDirection="column"
+            width={chartContentWidth}
+            marginBottom={1}
+            overflow="hidden"
+          >
+            {chartRows.map((rowCharts, rowIndex) => {
+              const rowGapTotal = miniTableGap * (rowCharts.length - 1);
+              const availableWidth = Math.max(
+                rowCharts.length,
+                chartContentWidth - rowGapTotal,
+              );
+              const baseChartWidth = Math.floor(
+                availableWidth / rowCharts.length,
+              );
+
+              const sizedCharts = rowCharts.map((chart, chartIndex) => {
+                const isLastInRow = chartIndex === rowCharts.length - 1;
+                return {
+                  ...chart,
+                  width: isLastInRow
+                    ? availableWidth - baseChartWidth * (rowCharts.length - 1)
+                    : baseChartWidth,
+                  visible: true,
+                };
+              });
+
+              return renderChartRow(
+                sizedCharts,
+                `chart-row-${rowIndex}`,
+                'center',
+                rowIndex < chartRows.length - 1 ? miniTableGap : 0,
+              );
+            })}
+          </Box>
+        );
+      })()}
 
       {!hasUsage ? (
         <Box marginTop={1}>
