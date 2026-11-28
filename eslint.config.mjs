@@ -1,7 +1,7 @@
 import js from '@eslint/js';
-import globals from 'globals';
-import importPlugin from 'eslint-plugin-import';
+import importPlugin from 'eslint-plugin-import-x';
 import unicorn from 'eslint-plugin-unicorn';
+import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
 const typedFiles = ['**/*.ts', '**/*.tsx'];
@@ -31,11 +31,11 @@ export default tseslint.config(
       },
     },
     plugins: {
-      import: importPlugin,
+      'import-x': importPlugin,
       unicorn,
     },
     settings: {
-      'import/resolver': {
+      'import-x/resolver': {
         typescript: {
           project: './tsconfig.json',
         },
@@ -60,8 +60,8 @@ export default tseslint.config(
           message: 'with is disallowed.',
         },
       ],
-      'import/no-default-export': 'error',
-      'import/order': [
+      'import-x/no-default-export': 'error',
+      'import-x/order': [
         'error',
         {
           groups: [
@@ -77,7 +77,7 @@ export default tseslint.config(
           },
         },
       ],
-      'import/no-extraneous-dependencies': [
+      'import-x/no-extraneous-dependencies': [
         'error',
         {
           devDependencies: [
@@ -90,7 +90,7 @@ export default tseslint.config(
           ],
         },
       ],
-      'import/no-cycle': 'error',
+      'import-x/no-cycle': 'error',
       '@typescript-eslint/consistent-type-definitions': ['error', 'interface'],
       '@typescript-eslint/consistent-type-imports': [
         'error',

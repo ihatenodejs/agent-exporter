@@ -2,6 +2,7 @@ import chalk from 'chalk';
 import {Box, Text, useApp, useInput, useWindowSize} from 'ink';
 import {useState, useEffect, useCallback, useMemo, useRef} from 'react';
 
+import {getModelDisplayName} from '../core/database/model-labels';
 import {
   formatCompactTokens,
   formatCount,
@@ -10,11 +11,10 @@ import {
 } from './formatters';
 import {PieChart} from './PieChart';
 import {Table, type TableRow} from './Table';
-import {getModelDisplayName} from '../core/database/model-labels';
 
-import type {PieChartSlice} from './PieChart';
 import type {TimePeriod} from '../core/date-utils';
 import type {UsageSummary} from '../core/statistics';
+import type {PieChartSlice} from './PieChart';
 import type {ReactElement} from 'react';
 
 type LayoutKey = '3x1' | '2x2' | '1x3';

@@ -1,11 +1,11 @@
 import {describe, expect, it} from 'bun:test';
 
+import {DatabaseManager} from '../database/manager';
+import {initializeDatabase} from '../database/schema';
 import {
   createTemporaryDatabasePath,
   removeTemporaryDatabasePath,
 } from './database-test-utils';
-import {DatabaseManager} from '../database/manager';
-import {initializeDatabase} from '../database/schema';
 
 const runCli = async (
   ...arguments_: string[]
