@@ -1,7 +1,7 @@
 import {type Database} from 'bun:sqlite';
 
 import {aggregateMessagesByDailyUsage} from '../core/aggregator';
-import {calculateCost} from '../core/pricing';
+import {calculateCost, type CachedModelPricing} from '../core/pricing';
 import {type UnifiedMessage, type DailyUsage} from '../core/types';
 
 interface MessageRow {
@@ -33,6 +33,17 @@ interface CostRow {
   cache_creation_tokens: number;
   cache_read_tokens: number;
   cost: number;
+}
+
+interface ModelPricingRow {
+  model: string;
+  input_per_1m: number;
+  output_per_1m: number;
+  cache_write_per_1m: number;
+  cache_read_per_1m: number;
+  provider_name: string | null;
+  litellm_model: string | null;
+  updated_at: number;
 }
 
 export class DatabaseManager {
@@ -200,6 +211,92 @@ export class DatabaseManager {
     `);
 
     stmt.run(name, enabled ? 1 : 0);
+  }
+
+  getUsedModels(): string[] {
+    const rows = this.db
+      .prepare(
+        `
+        SELECT DISTINCT model
+        FROM messages
+        WHERE TRIM(model) != ''
+      `,
+      )
+      .all() as {model: string}[];
+
+    return rows.map((row) => row.model);
+  }
+
+  getCachedModelPricing(): CachedModelPricing[] {
+    const rows = this.db
+      .prepare(
+        `
+        SELECT model, input_per_1m, output_per_1m, cache_write_per_1m,
+               cache_read_per_1m, provider_name, litellm_model, updated_at
+        FROM model_pricing
+      `,
+      )
+      .all() as ModelPricingRow[];
+
+    return rows.map((row) => ({
+      model: row.model,
+      inputPer1M: row.input_per_1m,
+      outputPer1M: row.output_per_1m,
+      cacheWritePer1M: row.cache_write_per_1m,
+      cacheReadPer1M: row.cache_read_per_1m,
+      providerName: row.provider_name ?? undefined,
+      litellmModel: row.litellm_model ?? undefined,
+      updatedAt: row.updated_at,
+    }));
+  }
+
+  getLastPricingSyncTimestamp(): number | null {
+    const row = this.db
+      .prepare(
+        `
+        SELECT last_sync_timestamp
+        FROM pricing_sync_state
+        WHERE id = 1
+      `,
+      )
+      .get() as {last_sync_timestamp: number} | null;
+
+    return row?.last_sync_timestamp ?? null;
+  }
+
+  replaceModelPricing(entries: CachedModelPricing[], syncedAt: number): void {
+    const insertStmt = this.db.prepare(`
+      INSERT INTO model_pricing (
+        model, input_per_1m, output_per_1m, cache_write_per_1m,
+        cache_read_per_1m, provider_name, litellm_model, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    const syncStateStmt = this.db.prepare(`
+      INSERT OR REPLACE INTO pricing_sync_state (id, last_sync_timestamp)
+      VALUES (1, ?)
+    `);
+
+    this.db.run('BEGIN TRANSACTION');
+    try {
+      this.db.run('DELETE FROM model_pricing');
+      for (const entry of entries) {
+        insertStmt.run(
+          entry.model,
+          entry.inputPer1M,
+          entry.outputPer1M,
+          entry.cacheWritePer1M,
+          entry.cacheReadPer1M,
+          entry.providerName ?? null,
+          entry.litellmModel ?? null,
+          entry.updatedAt,
+        );
+      }
+      syncStateStmt.run(syncedAt);
+      this.db.run('COMMIT');
+    } catch (error) {
+      this.db.run('ROLLBACK');
+      throw error;
+    }
   }
 
   /**

@@ -20,6 +20,7 @@ interface DashboardContainerProps {
     isSyncing: boolean;
     canNavigatePrevious: boolean;
     canNavigateNext: boolean;
+    pricingWarning?: string | null;
   }>;
   readonly onPeriodChange?: (period: TimePeriod) => void;
   readonly onPeriodNavigate?: (direction: 'previous' | 'next') => void;
@@ -42,6 +43,7 @@ export const DashboardContainer = ({
     isSyncing: boolean;
     canNavigatePrevious: boolean;
     canNavigateNext: boolean;
+    pricingWarning?: string | null;
   } | null>(null);
   const [currentRangeDescription, setCurrentRangeDescription] =
     useState(getRangeDescription);
@@ -132,5 +134,6 @@ export const DashboardContainer = ({
     lastUpdated: data.lastUpdated,
     isSyncing: data.isSyncing,
     isLoading,
+    pricingWarning: data.pricingWarning,
   });
 };

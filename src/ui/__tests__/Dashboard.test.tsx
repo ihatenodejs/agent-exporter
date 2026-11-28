@@ -104,6 +104,7 @@ const dashboard = (
   useRawLabels = false,
   canNavigatePrevious = false,
   canNavigateNext = false,
+  pricingWarning: string | null = null,
 ): ReactElement => (
   <Dashboard
     summary={summary}
@@ -117,6 +118,7 @@ const dashboard = (
     currentPeriod="daily"
     onExit={() => undefined}
     lastUpdated={new Date('2026-08-25T12:00:00Z')}
+    pricingWarning={pricingWarning}
   />
 );
 
@@ -125,14 +127,18 @@ const renderDashboard = async (
   columns: number,
   rows: number,
   useRawLabels = false,
+  pricingWarning: string | null = null,
 ): Promise<string> => {
   const stdout = new CaptureStream(columns, rows);
-  const instance = render(dashboard(summary, useRawLabels), {
-    stdout: stdout as unknown as NodeJS.WriteStream,
-    stdin: new InputStream() as unknown as NodeJS.ReadStream,
-    interactive: false,
-    patchConsole: false,
-  });
+  const instance = render(
+    dashboard(summary, useRawLabels, false, false, pricingWarning),
+    {
+      stdout: stdout as unknown as NodeJS.WriteStream,
+      stdin: new InputStream() as unknown as NodeJS.ReadStream,
+      interactive: false,
+      patchConsole: false,
+    },
+  );
 
   await instance.waitUntilRenderFlush();
   instance.unmount();
@@ -383,6 +389,22 @@ describe('Dashboard charts', () => {
     );
     expect(chartTitleLine?.indexOf('Models')).toBe(
       (tableHeadingLine?.indexOf('▸ Top Models') ?? 0) + 18,
+    );
+  });
+
+  it('displays a compact pricing warning banner when pricingWarning is set', async () => {
+    const summary = createUsageSummary({
+      modelRows: [createUsageRow('model-a', 1, 100)],
+    });
+    const output = await renderDashboard(
+      summary,
+      120,
+      45,
+      false,
+      'Pricing sync failed (HTTP 503); using cached prices',
+    );
+    expect(output).toContain(
+      '⚠ Pricing sync failed (HTTP 503); using cached prices',
     );
   });
 });

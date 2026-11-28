@@ -18,6 +18,7 @@ import {
   type TimePeriod,
 } from './core/date-utils';
 import {isHarnessInstalled} from './core/harness-availability';
+import {loadCachedPricing, syncPricingIfNeeded} from './core/pricing-sync';
 import {computeUsageSummary, type UsageSummary} from './core/statistics';
 import {DatabaseManager} from './database/manager';
 import {initializeDatabase} from './database/schema';
@@ -274,7 +275,16 @@ program
         createProviderAdapter[name](),
       );
 
+      loadCachedPricing(dbManager);
+
       let totalMessages = 0;
+      const fetchedBatches: {
+        adapter: ProviderAdapter;
+        messages: UnifiedMessage[];
+        itemCount: number;
+      }[] = [];
+      const incomingModels = new Set<string>();
+
       for (const adapter of adapters) {
         console.log(`\nSyncing ${adapter.name}...`);
 
@@ -294,6 +304,23 @@ program
           `Found ${itemCount} ${adapter.dataType} from ${adapter.name}`,
         );
 
+        for (const msg of messages) {
+          if (msg.model.trim()) {
+            incomingModels.add(msg.model);
+          }
+        }
+        fetchedBatches.push({adapter, messages, itemCount});
+      }
+
+      const pricingSyncResult = await syncPricingIfNeeded(
+        dbManager,
+        incomingModels,
+      );
+      if (pricingSyncResult.warning) {
+        console.warn(chalk.yellow(`⚠ ${pricingSyncResult.warning}`));
+      }
+
+      for (const {adapter, messages} of fetchedBatches) {
         if (messages.length > 0) {
           dbManager.insertMessages(messages);
           console.log(
@@ -584,6 +611,7 @@ async function displayDashboard(
     let currentEndDate = endDate;
     let isSyncing = false;
     let lastSyncTime = 0;
+    let pricingWarning: string | null = null;
 
     const updatePeriod = (period: TimePeriod): void => {
       currentPeriod = period;
@@ -650,9 +678,17 @@ async function displayDashboard(
       try {
         const manager = dbManager;
         if (!manager) throw new Error('Database manager not initialized');
+        loadCachedPricing(manager);
+
         const adapters = HARNESS_NAMES.filter((name) =>
           manager.isHarnessEnabled(name),
         ).map((name) => createProviderAdapter[name]());
+
+        const fetchedBatches: {
+          adapter: ProviderAdapter;
+          messages: UnifiedMessage[];
+        }[] = [];
+        const incomingModels = new Set<string>();
 
         for (const adapter of adapters) {
           let messages: UnifiedMessage[];
@@ -664,6 +700,21 @@ async function displayDashboard(
             messages = await adapter.fetchMessages();
           }
 
+          for (const msg of messages) {
+            if (msg.model.trim()) {
+              incomingModels.add(msg.model);
+            }
+          }
+          fetchedBatches.push({adapter, messages});
+        }
+
+        const pricingSyncResult = await syncPricingIfNeeded(
+          manager,
+          incomingModels,
+        );
+        pricingWarning = pricingSyncResult.warning;
+
+        for (const {adapter, messages} of fetchedBatches) {
           if (messages.length > 0) {
             if (!dbManager) throw new Error('Database manager not initialized');
             dbManager.insertMessages(messages);
@@ -691,6 +742,7 @@ async function displayDashboard(
       isSyncing: boolean;
       canNavigatePrevious: boolean;
       canNavigateNext: boolean;
+      pricingWarning?: string | null;
     }> => {
       if (!dbManager) {
         throw new Error('Database manager not initialized');
@@ -730,6 +782,7 @@ async function displayDashboard(
         isSyncing,
         canNavigatePrevious,
         canNavigateNext,
+        pricingWarning,
       };
     };
 
