@@ -147,7 +147,13 @@ const findChartTitleLine = (
 ): string | undefined =>
   output
     .split('\n')
-    .find((line) => line.includes(title) && !line.includes('▸'));
+    .find(
+      (line) =>
+        line.includes(title) &&
+        !line.includes('▸') &&
+        !line.includes('Cost') &&
+        !line.includes('Total'),
+    );
 
 describe('Dashboard period controls', () => {
   it('shows only the available adjacent period direction', async () => {
@@ -189,7 +195,7 @@ describe('Dashboard period controls', () => {
 });
 
 describe('Dashboard charts', () => {
-  it('moves the lone Models chart into the left chart panel', async () => {
+  it('places Tokens and Models side by side when Providers is hidden', async () => {
     const summary = createUsageSummary({
       providerRows: [createUsageRow('anthropic', 1, 100)],
       modelRows: [
@@ -198,17 +204,19 @@ describe('Dashboard charts', () => {
       ],
     });
     const output = await renderDashboard(summary, 119, 42, true);
+    const tokensLine = findChartTitleLine(output, 'Tokens');
     const modelsLine = findChartTitleLine(output, 'Models');
 
-    expect(modelsLine).toBeDefined();
+    expect(tokensLine).toBeDefined();
+    expect(modelsLine).toBe(tokensLine);
     const leftPanelWidth = Math.floor((119 - 2 - 1) / 2);
-    expect(modelsLine?.indexOf('Models')).toBe(
-      1 + Math.floor((leftPanelWidth - 'Models'.length) / 2),
+    expect(tokensLine?.indexOf('Tokens')).toBe(
+      1 + Math.floor((leftPanelWidth - 'Tokens'.length) / 2),
     );
     expect(findChartTitleLine(output, 'Providers')).toBeUndefined();
   });
 
-  it('places Providers and Models on one row below the statistics', async () => {
+  it('places Tokens, Providers, and Models on one row below the statistics', async () => {
     const summary = createUsageSummary({
       providerRows: [
         createUsageRow('anthropic', 0.5, 100),
@@ -223,6 +231,7 @@ describe('Dashboard charts', () => {
     const lines = output.split('\n');
     const chartLineIndex = lines.findIndex(
       (line) =>
+        line.includes('Tokens') &&
         line.includes('Providers') &&
         line.includes('Models') &&
         !line.includes('▸'),
@@ -234,6 +243,29 @@ describe('Dashboard charts', () => {
     );
 
     expect(chartLineIndex).toBeGreaterThan(lastStatisticsHeading);
+  });
+
+  it('renders a Tokens pie chart breakdown by token type', async () => {
+    const summary = createUsageSummary({
+      providerRows: [createUsageRow('anthropic', 1, 2_800_000)],
+      modelRows: [createUsageRow('model-a', 1, 2_800_000)],
+    });
+    summary.totals = {
+      inputTokens: 1_400_000,
+      outputTokens: 700_000,
+      cacheCreationTokens: 420_000,
+      cacheReadTokens: 280_000,
+      totalCost: 1,
+      totalTokens: 2_800_000,
+    };
+
+    const output = await renderDashboard(summary, 171, 50, true);
+
+    expect(findChartTitleLine(output, 'Tokens')).toBeDefined();
+    expect(output).toContain('Input 50% 1.4M');
+    expect(output).toContain('Output 25% 700K');
+    expect(output).toContain('Cache Write 15% 420K');
+    expect(output).toContain('Cache Read 10% 280K');
   });
 
   it('uses cost percentages instead of token or message ratios', async () => {

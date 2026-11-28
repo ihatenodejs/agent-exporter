@@ -246,4 +246,23 @@ describe('PieChart', () => {
       expect(lines.some((line) => line.includes('Beta-'))).toBe(true);
     }
   });
+
+  it('renders optional formattedValue next to percentage in the legend', () => {
+    const output = renderToString(
+      <PieChart
+        width={60}
+        slices={[
+          {label: 'Input', value: 1_400_000, formattedValue: '1.4M'},
+          {label: 'Output', value: 600_000, formattedValue: '600K'},
+        ]}
+        showLegend
+        showPercentages
+      />,
+      {columns: 60},
+    );
+    const visible = Bun.stripANSI(output);
+
+    expect(visible).toContain('■ Input 70% 1.4M');
+    expect(visible).toContain('■ Output 30% 600K');
+  });
 });

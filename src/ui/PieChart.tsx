@@ -7,6 +7,7 @@ export interface PieChartSlice {
   readonly id?: string;
   readonly label: string;
   readonly value: number;
+  readonly formattedValue?: string;
   readonly color?: string;
 }
 
@@ -275,7 +276,10 @@ export const PieChart = ({
       const percentageWidth = showPercentages
         ? 1 + Bun.stringWidth(slice.percentage)
         : 0;
-      return 2 + Bun.stringWidth(slice.label) + percentageWidth;
+      const valueWidth = slice.formattedValue
+        ? 1 + Bun.stringWidth(slice.formattedValue)
+        : 0;
+      return 2 + Bun.stringWidth(slice.label) + percentageWidth + valueWidth;
     });
     const longestEntryWidth = Math.max(0, ...entryWidths);
     const legendOnRight =
@@ -324,8 +328,14 @@ export const PieChart = ({
     const percentageWidth = showPercentages
       ? 1 + Bun.stringWidth(slice.percentage)
       : 0;
+    const valueWidth = slice.formattedValue
+      ? 1 + Bun.stringWidth(slice.formattedValue)
+      : 0;
     const allocatedWidth = Math.min(entryWidth, boundedWidth);
-    const labelWidth = Math.max(1, allocatedWidth - 2 - percentageWidth);
+    const labelWidth = Math.max(
+      1,
+      allocatedWidth - 2 - percentageWidth - valueWidth,
+    );
 
     return (
       <Box
@@ -344,6 +354,9 @@ export const PieChart = ({
           </Text>
         </Box>
         {showPercentages ? <Text> {slice.percentage}</Text> : null}
+        {slice.formattedValue ? (
+          <Text color="gray"> {slice.formattedValue}</Text>
+        ) : null}
       </Box>
     );
   };

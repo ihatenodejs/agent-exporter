@@ -2,7 +2,12 @@ import chalk from 'chalk';
 import {Box, Text, useApp, useInput, useWindowSize} from 'ink';
 import {useState, useEffect, useCallback, useMemo, useRef} from 'react';
 
-import {formatCount, formatTokens, formatCurrency} from './formatters';
+import {
+  formatCompactTokens,
+  formatCount,
+  formatTokens,
+  formatCurrency,
+} from './formatters';
 import {PieChart} from './PieChart';
 import {Table, type TableRow} from './Table';
 import {getModelDisplayName} from '../core/database/model-labels';
@@ -463,6 +468,36 @@ export const Dashboard = ({
       });
   }, [summary, useRawLabels]);
 
+  const tokenChartSlices = useMemo<PieChartSlice[]>(
+    () => [
+      {
+        id: 'input',
+        label: 'Input',
+        value: summary.totals.inputTokens,
+        formattedValue: formatCompactTokens(summary.totals.inputTokens),
+      },
+      {
+        id: 'output',
+        label: 'Output',
+        value: summary.totals.outputTokens,
+        formattedValue: formatCompactTokens(summary.totals.outputTokens),
+      },
+      {
+        id: 'cache-write',
+        label: 'Cache Write',
+        value: summary.totals.cacheCreationTokens,
+        formattedValue: formatCompactTokens(summary.totals.cacheCreationTokens),
+      },
+      {
+        id: 'cache-read',
+        label: 'Cache Read',
+        value: summary.totals.cacheReadTokens,
+        formattedValue: formatCompactTokens(summary.totals.cacheReadTokens),
+      },
+    ],
+    [summary.totals],
+  );
+
   const providerChartSlices = useMemo<PieChartSlice[]>(
     () =>
       summary.providerRows.map((row) => ({
@@ -483,13 +518,29 @@ export const Dashboard = ({
     [summary.modelRows, useRawLabels],
   );
 
+  const showTokenChart = tokenChartSlices.some((slice) => slice.value > 0);
   const showProviderChart = summary.providerRows.length >= 2;
   const chartContentWidth = Math.max(1, terminalWidth - 2);
-  const pairedChartWidth = Math.max(2, chartContentWidth - miniTableGap);
-  const providerChartWidth = Math.floor(pairedChartWidth / 2);
-  const modelChartWidth = showProviderChart
-    ? pairedChartWidth - providerChartWidth
-    : providerChartWidth;
+  const maxChartsPerRow = isWideLayout || isGridLayout ? 3 : 2;
+  const visibleCharts = [
+    ...(showTokenChart
+      ? [{key: 'tokens-chart', title: 'Tokens', slices: tokenChartSlices}]
+      : []),
+    ...(showProviderChart
+      ? [
+          {
+            key: 'providers-chart',
+            title: 'Providers',
+            slices: providerChartSlices,
+          },
+        ]
+      : []),
+    {key: 'models-chart', title: 'Models', slices: modelChartSlices},
+  ];
+  const chartRows: (typeof visibleCharts)[] = [];
+  for (let index = 0; index < visibleCharts.length; index += maxChartsPerRow) {
+    chartRows.push(visibleCharts.slice(index, index + maxChartsPerRow));
+  }
 
   const miniTableSections: MiniTableSection[] = [
     {
@@ -743,43 +794,56 @@ export const Dashboard = ({
       {/* Mini Tables */}
       {miniTablesContent}
 
-      {/* Cost Charts */}
+      {/* Usage & Cost Charts */}
       <Box
-        flexDirection="row"
+        flexDirection="column"
         width={chartContentWidth}
         marginBottom={1}
         overflow="hidden"
       >
-        <Box
-          key="providers-chart"
-          display={showProviderChart ? 'flex' : 'none'}
-          width={providerChartWidth}
-          flexShrink={0}
-          marginRight={showProviderChart ? miniTableGap : 0}
-          overflow="hidden"
-        >
-          <PieChart
-            slices={providerChartSlices}
-            width={providerChartWidth}
-            title="Providers"
-            showLegend
-            showPercentages
-          />
-        </Box>
-        <Box
-          key="models-chart"
-          width={modelChartWidth}
-          flexShrink={0}
-          overflow="hidden"
-        >
-          <PieChart
-            slices={modelChartSlices}
-            width={modelChartWidth}
-            title="Models"
-            showLegend
-            showPercentages
-          />
-        </Box>
+        {chartRows.map((rowCharts, rowIndex) => {
+          const rowGapTotal = miniTableGap * (rowCharts.length - 1);
+          const availableWidth = Math.max(
+            rowCharts.length,
+            chartContentWidth - rowGapTotal,
+          );
+          const baseChartWidth = Math.floor(availableWidth / rowCharts.length);
+
+          return (
+            <Box
+              key={`chart-row-${rowIndex}`}
+              flexDirection="row"
+              width={chartContentWidth}
+              marginBottom={rowIndex < chartRows.length - 1 ? miniTableGap : 0}
+              overflow="hidden"
+            >
+              {rowCharts.map((chart, chartIndex) => {
+                const isLastInRow = chartIndex === rowCharts.length - 1;
+                const chartWidth = isLastInRow
+                  ? availableWidth - baseChartWidth * (rowCharts.length - 1)
+                  : baseChartWidth;
+
+                return (
+                  <Box
+                    key={chart.key}
+                    width={chartWidth}
+                    flexShrink={0}
+                    marginRight={isLastInRow ? 0 : miniTableGap}
+                    overflow="hidden"
+                  >
+                    <PieChart
+                      slices={chart.slices}
+                      width={chartWidth}
+                      title={chart.title}
+                      showLegend
+                      showPercentages
+                    />
+                  </Box>
+                );
+              })}
+            </Box>
+          );
+        })}
       </Box>
 
       {!hasUsage ? (
