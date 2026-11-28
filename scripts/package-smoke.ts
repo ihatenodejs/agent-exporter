@@ -50,6 +50,7 @@ async function runCommand(
 
   let executable = first;
   let args = cmd.slice(1);
+  let windowsVerbatimArguments = false;
 
   if (
     isWindows &&
@@ -59,7 +60,14 @@ async function runCommand(
       executable === 'npm.cmd')
   ) {
     executable = process.env.COMSPEC ?? 'cmd.exe';
-    args = ['/d', '/s', '/c', ...cmd];
+    const quoteCmdArg = (arg: string): string =>
+      /[\s"&|<>^()]/.test(arg) ? `"${arg.replace(/"/g, '""')}"` : arg;
+    const quotedCommand = [
+      `"${first.replace(/"/g, '""')}"`,
+      ...cmd.slice(1).map(quoteCmdArg),
+    ].join(' ');
+    args = ['/d', '/s', '/c', `"${quotedCommand}"`];
+    windowsVerbatimArguments = true;
   }
 
   const child = Bun.spawn([executable, ...args], {
@@ -71,6 +79,7 @@ async function runCommand(
     },
     stdout: 'pipe',
     stderr: 'pipe',
+    windowsVerbatimArguments,
   });
 
   const [exitCode, stdout, stderr] = await Promise.all([
