@@ -39,14 +39,27 @@ git clone https://github.com/ihatenodejs/agent-exporter.git
 cd agent-exporter
 bun install --frozen-lockfile
 bun run build
-bun link
 ```
 
-The build command (`bun run build`) compiles the standalone executable at `dist/agent-exporter`. Running `bun run start` executes this binary and requires a prior build step.
+This creates two ways to run `agent-exporter` from a source checkout:
+
+- **Compiled standalone binary (`dist/agent-exporter`)**: Run `./dist/agent-exporter` (or `bun run start`), or place the binary on your `PATH` (for example, `cp dist/agent-exporter ~/.local/bin/agent-exporter` or `sudo install -m 755 dist/agent-exporter /usr/local/bin/agent-exporter`).
+- **Linked Bun entrypoint (`bun link`)**: Running `bun link` registers the package's `src/cli.ts` entrypoint (configured in `package.json` `bin`) on your `PATH` and executes it via Bun rather than using `dist/agent-exporter`.
 
 ### Option 3: Standalone GitHub Release Binaries (Ubuntu Host-Specific)
 
-Precompiled standalone binary assets attached to GitHub Releases are built in CI on Ubuntu (`ubuntu-latest`). These release binaries are Ubuntu host-specific and are **not** portable to or advertised for macOS or Windows. Users on macOS or Windows must install via npm (using Bun) or compile from source.
+Precompiled standalone `agent-exporter` binary assets attached to [GitHub Releases](https://github.com/ihatenodejs/agent-exporter/releases) are built in CI on Ubuntu (`ubuntu-latest`). These release binaries are Ubuntu host-specific and are **not** portable to or advertised for macOS or Windows. Users on macOS or Windows must install via npm (using Bun) or compile from source.
+
+On Ubuntu, download the `agent-exporter` asset from the desired release, make it executable, and place it on your `PATH`:
+
+```bash
+curl -fsSL -o agent-exporter https://github.com/ihatenodejs/agent-exporter/releases/latest/download/agent-exporter
+chmod +x agent-exporter
+mkdir -p ~/.local/bin
+mv agent-exporter ~/.local/bin/agent-exporter
+```
+
+Ensure `~/.local/bin` is included in your `PATH` (or move the binary to `/usr/local/bin/agent-exporter` instead).
 
 ## 3. Run
 
