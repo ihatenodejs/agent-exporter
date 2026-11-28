@@ -7,6 +7,7 @@ export interface PieChartSlice {
   readonly id?: string;
   readonly label: string;
   readonly value: number;
+  readonly formattedValue?: string;
   readonly color?: string;
 }
 
@@ -14,6 +15,7 @@ interface PieChartProps {
   readonly slices: readonly PieChartSlice[];
   readonly width: number;
   readonly title?: string;
+  readonly align?: 'center' | 'left';
   readonly showLegend?: boolean;
   readonly showPercentages?: boolean;
 }
@@ -186,9 +188,11 @@ export const PieChart = ({
   slices,
   width,
   title,
+  align = 'center',
   showLegend = false,
   showPercentages = false,
 }: PieChartProps): ReactElement => {
+  const isLeftAligned = align === 'left';
   const generatedColors = useRef(new Map<string, string>());
   const initialHue = useRef(Math.random() * 360);
   const generationIndex = useRef(0);
@@ -275,7 +279,10 @@ export const PieChart = ({
       const percentageWidth = showPercentages
         ? 1 + Bun.stringWidth(slice.percentage)
         : 0;
-      return 2 + Bun.stringWidth(slice.label) + percentageWidth;
+      const valueWidth = slice.formattedValue
+        ? 1 + Bun.stringWidth(slice.formattedValue)
+        : 0;
+      return 2 + Bun.stringWidth(slice.label) + percentageWidth + valueWidth;
     });
     const longestEntryWidth = Math.max(0, ...entryWidths);
     const legendOnRight =
@@ -324,8 +331,14 @@ export const PieChart = ({
     const percentageWidth = showPercentages
       ? 1 + Bun.stringWidth(slice.percentage)
       : 0;
+    const valueWidth = slice.formattedValue
+      ? 1 + Bun.stringWidth(slice.formattedValue)
+      : 0;
     const allocatedWidth = Math.min(entryWidth, boundedWidth);
-    const labelWidth = Math.max(1, allocatedWidth - 2 - percentageWidth);
+    const labelWidth = Math.max(
+      1,
+      allocatedWidth - 2 - percentageWidth - valueWidth,
+    );
 
     return (
       <Box
@@ -344,9 +357,18 @@ export const PieChart = ({
           </Text>
         </Box>
         {showPercentages ? <Text> {slice.percentage}</Text> : null}
+        {slice.formattedValue ? (
+          <Text color="gray"> {slice.formattedValue}</Text>
+        ) : null}
       </Box>
     );
   };
+
+  const titleInLegend =
+    Boolean(title) &&
+    showLegend &&
+    layout.legendOnRight &&
+    coloredSlices.length > 0;
 
   return (
     <Box
@@ -354,10 +376,10 @@ export const PieChart = ({
       overflow="hidden"
       flexDirection="column"
     >
-      {title ? (
+      {title && !titleInLegend ? (
         <Box
           width={boundedWidth}
-          justifyContent="center"
+          justifyContent={isLeftAligned ? 'flex-start' : 'center'}
         >
           <Text bold>{title}</Text>
         </Box>
@@ -365,7 +387,7 @@ export const PieChart = ({
       {coloredSlices.length === 0 ? (
         <Box
           width={boundedWidth}
-          justifyContent="center"
+          justifyContent={isLeftAligned ? 'flex-start' : 'center'}
         >
           <Text color="gray">No data</Text>
         </Box>
@@ -373,8 +395,16 @@ export const PieChart = ({
         <Box
           width={boundedWidth}
           flexDirection={layout.legendOnRight ? 'row' : 'column'}
-          alignItems={layout.legendOnRight ? 'flex-start' : 'center'}
-          justifyContent={layout.legendOnRight ? 'center' : undefined}
+          alignItems={
+            layout.legendOnRight || isLeftAligned ? 'flex-start' : 'center'
+          }
+          justifyContent={
+            layout.legendOnRight
+              ? isLeftAligned
+                ? 'flex-start'
+                : 'center'
+              : undefined
+          }
           overflow="hidden"
         >
           {pie}
@@ -382,12 +412,19 @@ export const PieChart = ({
             <Box
               flexDirection={layout.legendOnRight ? 'column' : 'row'}
               flexWrap={layout.legendOnRight ? 'nowrap' : 'wrap'}
-              justifyContent={layout.legendOnRight ? undefined : 'center'}
+              justifyContent={
+                layout.legendOnRight
+                  ? undefined
+                  : isLeftAligned
+                    ? 'flex-start'
+                    : 'center'
+              }
               width={
                 layout.legendOnRight ? layout.longestEntryWidth : boundedWidth
               }
               marginLeft={layout.legendOnRight ? 2 : 0}
             >
+              {titleInLegend ? <Text bold>{title}</Text> : null}
               {coloredSlices.map((slice, index) =>
                 legendEntry(slice, layout.entryWidths[index] ?? boundedWidth),
               )}
