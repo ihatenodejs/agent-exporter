@@ -80,14 +80,29 @@ export class DatabaseManager {
     }
   }
 
-  getMessagesByDateRange(startDate: string, endDate: string): UnifiedMessage[] {
-    const stmt = this.db.prepare(`
+  getMessagesByDateRange(
+    startDate: string,
+    endDate: string,
+    provider?: string,
+  ): UnifiedMessage[] {
+    const normalizedProvider = provider?.trim();
+    const stmt = normalizedProvider
+      ? this.db.prepare(`
+      SELECT * FROM messages
+      WHERE date >= ? AND date <= ? AND provider = ?
+      ORDER BY timestamp ASC
+    `)
+      : this.db.prepare(`
       SELECT * FROM messages
       WHERE date >= ? AND date <= ?
       ORDER BY timestamp ASC
     `);
 
-    const rows = stmt.all(startDate, endDate) as MessageRow[];
+    const rows = (
+      normalizedProvider
+        ? stmt.all(startDate, endDate, normalizedProvider)
+        : stmt.all(startDate, endDate)
+    ) as MessageRow[];
     return rows.map((row) => ({
       id: row.id,
       sessionId: row.session_id,
@@ -104,17 +119,32 @@ export class DatabaseManager {
     }));
   }
 
-  getDailyUsage(startDate: string, endDate: string): DailyUsage[] {
-    const messages = this.getMessagesByDateRange(startDate, endDate);
+  getDailyUsage(
+    startDate: string,
+    endDate: string,
+    provider?: string,
+  ): DailyUsage[] {
+    const messages = this.getMessagesByDateRange(startDate, endDate, provider);
     return aggregateMessagesByDailyUsage(messages);
   }
 
-  getMessageDateBounds(): {earliest: string; latest: string} | null {
-    const row = this.db
-      .prepare(
-        'SELECT MIN(date) AS earliest, MAX(date) AS latest FROM messages',
-      )
-      .get() as {earliest: string | null; latest: string | null};
+  getMessageDateBounds(
+    provider?: string,
+  ): {earliest: string; latest: string} | null {
+    const normalizedProvider = provider?.trim();
+    const row = (
+      normalizedProvider
+        ? this.db
+            .prepare(
+              'SELECT MIN(date) AS earliest, MAX(date) AS latest FROM messages WHERE provider = ?',
+            )
+            .get(normalizedProvider)
+        : this.db
+            .prepare(
+              'SELECT MIN(date) AS earliest, MAX(date) AS latest FROM messages',
+            )
+            .get()
+    ) as {earliest: string | null; latest: string | null};
 
     if (!row.earliest || !row.latest) return null;
 

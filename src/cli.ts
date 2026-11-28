@@ -65,6 +65,7 @@ interface ExportCommandOptions extends DateRangeOptions {
 type JsonCommandOptions = ExportCommandOptions;
 
 interface StatsCommandOptions extends DatabaseOption {
+  readonly provider?: string;
   readonly useRawLabels?: boolean;
   readonly showHidden?: boolean;
 }
@@ -513,6 +514,7 @@ async function displayStats(
   periodLabel?: string,
   useRawLabels = false,
   showHidden = false,
+  provider?: string,
 ): Promise<void> {
   let dbManager: DatabaseManager | undefined;
 
@@ -521,8 +523,12 @@ async function displayStats(
     dbManager = new DatabaseManager(db);
 
     const rangeDescription = getDateRangeDescription(startDate, endDate);
-    const messages = dbManager.getMessagesByDateRange(startDate, endDate);
-    const dailyUsage = dbManager.getDailyUsage(startDate, endDate);
+    const messages = dbManager.getMessagesByDateRange(
+      startDate,
+      endDate,
+      provider,
+    );
+    const dailyUsage = dbManager.getDailyUsage(startDate, endDate, provider);
     const normalizedDailyUsage = fillMissingDates(
       dailyUsage,
       startDate,
@@ -559,6 +565,7 @@ async function displayDashboard(
   endDate: string,
   dbPath: string,
   useRawLabels = false,
+  provider?: string,
 ): Promise<void> {
   let dbManager: DatabaseManager | undefined;
 
@@ -592,7 +599,7 @@ async function displayDashboard(
         currentStartDate,
         direction,
       );
-      const dateBounds = dbManager?.getMessageDateBounds();
+      const dateBounds = dbManager?.getMessageDateBounds(provider);
 
       if (
         !dateBounds ||
@@ -693,7 +700,7 @@ async function displayDashboard(
 
       await syncFromProviders(refreshIntervalSeconds, isManualRefresh);
 
-      const dateBounds = dbManager.getMessageDateBounds();
+      const dateBounds = dbManager.getMessageDateBounds(provider);
       const canNavigatePrevious = Boolean(
         dateBounds && currentStartDate > dateBounds.earliest,
       );
@@ -704,10 +711,12 @@ async function displayDashboard(
       const messages = dbManager.getMessagesByDateRange(
         currentStartDate,
         currentEndDate,
+        provider,
       );
       const dailyUsage = dbManager.getDailyUsage(
         currentStartDate,
         currentEndDate,
+        provider,
       );
       const normalizedDailyUsage = fillMissingDates(
         dailyUsage,
@@ -754,6 +763,7 @@ program
   .command('live')
   .description('Launch interactive live view with real-time updates')
   .option('-d, --db <path>', 'Database path', DEFAULT_DB_PATH)
+  .option('-p, --provider <provider>', 'Filter usage by provider')
   .option(
     '--use-raw-labels',
     'Display raw model identifiers instead of friendly labels',
@@ -765,6 +775,7 @@ program
       end,
       options.db,
       Boolean(options.useRawLabels),
+      options.provider,
     );
   });
 
@@ -772,6 +783,7 @@ program
   .command('daily')
   .description("Display today's usage statistics")
   .option('-d, --db <path>', 'Database path', DEFAULT_DB_PATH)
+  .option('-p, --provider <provider>', 'Filter usage by provider')
   .option(
     '--use-raw-labels',
     'Display raw model identifiers instead of friendly labels',
@@ -786,6 +798,7 @@ program
       'Today',
       Boolean(options.useRawLabels),
       Boolean(options.showHidden),
+      options.provider,
     );
   });
 
@@ -793,6 +806,7 @@ program
   .command('weekly')
   .description("Display this week's usage statistics")
   .option('-d, --db <path>', 'Database path', DEFAULT_DB_PATH)
+  .option('-p, --provider <provider>', 'Filter usage by provider')
   .option(
     '--use-raw-labels',
     'Display raw model identifiers instead of friendly labels',
@@ -807,6 +821,7 @@ program
       'This Week',
       Boolean(options.useRawLabels),
       Boolean(options.showHidden),
+      options.provider,
     );
   });
 
@@ -814,6 +829,7 @@ program
   .command('monthly')
   .description("Display this month's usage statistics")
   .option('-d, --db <path>', 'Database path', DEFAULT_DB_PATH)
+  .option('-p, --provider <provider>', 'Filter usage by provider')
   .option(
     '--use-raw-labels',
     'Display raw model identifiers instead of friendly labels',
@@ -828,6 +844,7 @@ program
       'This Month',
       Boolean(options.useRawLabels),
       Boolean(options.showHidden),
+      options.provider,
     );
   });
 
@@ -835,6 +852,7 @@ program
   .command('yearly')
   .description("Display this year's usage statistics")
   .option('-d, --db <path>', 'Database path', DEFAULT_DB_PATH)
+  .option('-p, --provider <provider>', 'Filter usage by provider')
   .option(
     '--use-raw-labels',
     'Display raw model identifiers instead of friendly labels',
@@ -849,6 +867,7 @@ program
       'This Year',
       Boolean(options.useRawLabels),
       Boolean(options.showHidden),
+      options.provider,
     );
   });
 
@@ -858,6 +877,7 @@ program
   .requiredOption('-s, --start <date>', 'Start date (YYYY-MM-DD)')
   .requiredOption('-e, --end <date>', 'End date (YYYY-MM-DD)')
   .option('-d, --db <path>', 'Database path', DEFAULT_DB_PATH)
+  .option('-p, --provider <provider>', 'Filter usage by provider')
   .option(
     '--use-raw-labels',
     'Display raw model identifiers instead of friendly labels',
@@ -883,6 +903,7 @@ program
       'Custom Range',
       Boolean(options.useRawLabels),
       Boolean(options.showHidden),
+      options.provider,
     );
   });
 program.parse();

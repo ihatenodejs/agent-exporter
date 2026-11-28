@@ -487,3 +487,69 @@ describe('DatabaseManager batch and recalculation rollback invariants', () => {
     }
   });
 });
+
+describe('DatabaseManager provider filtering', () => {
+  it('filters messages, daily usage, and date bounds by provider', async () => {
+    const databasePath = await createTemporaryDatabasePath();
+    const db = initializeDatabase(databasePath);
+    const manager = new DatabaseManager(db);
+
+    try {
+      manager.insertMessages([
+        createTestMessage({
+          id: 'msg-anthropic-1',
+          provider: 'anthropic',
+          date: '2026-04-10',
+          timestamp: 100,
+          cost: 1.5,
+        }),
+        createTestMessage({
+          id: 'msg-anthropic-2',
+          provider: 'anthropic',
+          date: '2026-04-11',
+          timestamp: 200,
+          cost: 2.5,
+        }),
+        createTestMessage({
+          id: 'msg-openai-1',
+          provider: 'openai',
+          date: '2026-04-12',
+          timestamp: 300,
+          cost: 3.0,
+        }),
+      ]);
+
+      const anthropicMessages = manager.getMessagesByDateRange(
+        '2026-04-10',
+        '2026-04-12',
+        'anthropic',
+      );
+      expect(anthropicMessages.map((m) => m.id)).toEqual([
+        'msg-anthropic-1',
+        'msg-anthropic-2',
+      ]);
+
+      const openaiDaily = manager.getDailyUsage(
+        '2026-04-10',
+        '2026-04-12',
+        'openai',
+      );
+      expect(openaiDaily).toHaveLength(1);
+      expect(openaiDaily[0]?.date).toBe('2026-04-12');
+      expect(openaiDaily[0]?.totalCost).toBeCloseTo(3.0, 5);
+
+      expect(manager.getMessageDateBounds('anthropic')).toEqual({
+        earliest: '2026-04-10',
+        latest: '2026-04-11',
+      });
+      expect(manager.getMessageDateBounds('openai')).toEqual({
+        earliest: '2026-04-12',
+        latest: '2026-04-12',
+      });
+      expect(manager.getMessageDateBounds('nonexistent')).toBeNull();
+    } finally {
+      manager.close();
+      await removeTemporaryDatabasePath(databasePath);
+    }
+  });
+});
