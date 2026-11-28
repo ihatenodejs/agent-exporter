@@ -91,6 +91,40 @@ export class DatabaseManager {
     }
   }
 
+  /**
+   * Remove legacy usage-entry rows whose IDs did not include the provider segment
+   * (`<adapter>-<date>-<model>-<i>`) so re-syncs replace them without duplicates.
+   */
+  deleteLegacyUsageMessages(adapterName: string, dates: string[]): number {
+    const uniqueDates = [...new Set(dates)];
+    if (uniqueDates.length === 0) {
+      return 0;
+    }
+
+    const stmt = this.db.prepare(`
+      DELETE FROM messages
+      WHERE session_id = ? AND id LIKE ?
+    `);
+
+    let deletedCount = 0;
+    this.db.run('BEGIN TRANSACTION');
+    try {
+      for (const date of uniqueDates) {
+        const result = stmt.run(
+          `${adapterName}-session-${date}`,
+          `${adapterName}-${date}-%`,
+        );
+        deletedCount += result.changes;
+      }
+      this.db.run('COMMIT');
+    } catch (error) {
+      this.db.run('ROLLBACK');
+      throw error;
+    }
+
+    return deletedCount;
+  }
+
   getMessagesByDateRange(
     startDate: string,
     endDate: string,

@@ -717,3 +717,62 @@ describe('CLI help', () => {
     },
   );
 });
+
+describe('DatabaseManager legacy usage ID cleanup', () => {
+  it('deletes legacy usage rows without provider segment while preserving new rows', async () => {
+    const databasePath = await createTemporaryDatabasePath();
+    const databaseManager = new DatabaseManager(
+      initializeDatabase(databasePath),
+    );
+
+    try {
+      databaseManager.insertMessages([
+        {
+          id: 'ccusage-2025-05-01-claude-sonnet-4-0',
+          sessionId: 'ccusage-session-2025-05-01',
+          provider: 'anthropic',
+          model: 'claude-sonnet-4',
+          inputTokens: 10,
+          outputTokens: 20,
+          reasoningTokens: 0,
+          cacheCreationTokens: 0,
+          cacheReadTokens: 0,
+          cost: 0.5,
+          timestamp: 1_746_100_800_000,
+          date: '2025-05-01',
+        },
+        {
+          id: 'ccusage-anthropic-2025-05-01-claude-sonnet-4-0',
+          sessionId: 'ccusage-session-2025-05-01',
+          provider: 'anthropic',
+          model: 'claude-sonnet-4',
+          inputTokens: 10,
+          outputTokens: 20,
+          reasoningTokens: 0,
+          cacheCreationTokens: 0,
+          cacheReadTokens: 0,
+          cost: 0.5,
+          timestamp: 1_746_100_800_000,
+          date: '2025-05-01',
+        },
+      ]);
+
+      const deleted = databaseManager.deleteLegacyUsageMessages('ccusage', [
+        '2025-05-01',
+      ]);
+      expect(deleted).toBe(1);
+
+      const remaining = databaseManager.getMessagesByDateRange(
+        '2025-05-01',
+        '2025-05-01',
+      );
+      expect(remaining).toHaveLength(1);
+      expect(remaining[0].id).toBe(
+        'ccusage-anthropic-2025-05-01-claude-sonnet-4-0',
+      );
+    } finally {
+      databaseManager.close();
+      await removeTemporaryDatabasePath(databasePath);
+    }
+  });
+});

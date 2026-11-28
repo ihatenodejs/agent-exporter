@@ -129,7 +129,7 @@ const transformUsageEntriesToMessages = (
 ): UnifiedMessage[] => {
   return usageEntries.flatMap((entry) => {
     const message: UnifiedMessage = {
-      id: `${adapter.name}-${entry.date}-${entry.model}`,
+      id: `${adapter.name}-${entry.provider}-${entry.date}-${entry.model}`,
       sessionId: `${adapter.name}-session-${entry.date}`,
       provider: entry.provider,
       model: entry.model,
@@ -262,8 +262,12 @@ program
       }
 
       for (const name of disabledHarnesses) {
-        if (isHarnessInstalled(name)) {
-          logDisabledHarnessWarning(name, options.db);
+        try {
+          if (isHarnessInstalled(name)) {
+            logDisabledHarnessWarning(name, options.db);
+          }
+        } catch {
+          // Treat probe failures as not installed for warning purposes only
         }
       }
 
@@ -322,6 +326,12 @@ program
 
       for (const {adapter, messages} of fetchedBatches) {
         if (messages.length > 0) {
+          if (adapter.dataType === 'usage entries') {
+            dbManager.deleteLegacyUsageMessages(
+              adapter.name,
+              messages.map((msg) => msg.date),
+            );
+          }
           dbManager.insertMessages(messages);
           console.log(
             `✓ Synced ${messages.length} ${adapter.dataType} to database`,
