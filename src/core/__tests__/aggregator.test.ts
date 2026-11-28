@@ -90,11 +90,21 @@ describe('generateDateRange', () => {
   });
 
   it('normalizes ISO datetime strings to YYYY-MM-DD date bounds', () => {
-    const range = generateDateRange(
-      '2024-01-01T15:30:00Z',
-      '2024-02-01T18:45:00Z',
-    );
-    expect(range).toEqual({start: '2024-01-01', end: '2024-02-01'});
+    const previousTz = process.env.TZ;
+    process.env.TZ = 'UTC';
+    try {
+      const range = generateDateRange(
+        '2024-01-01T15:30:00Z',
+        '2024-02-01T18:45:00Z',
+      );
+      expect(range).toEqual({start: '2024-01-01', end: '2024-02-01'});
+    } finally {
+      if (previousTz === undefined) {
+        delete process.env.TZ;
+      } else {
+        process.env.TZ = previousTz;
+      }
+    }
   });
 });
 
