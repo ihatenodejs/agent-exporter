@@ -2,6 +2,26 @@
 
 Export usage statistics from various harnesses.
 
+## Install
+
+### Option 1: Run the package
+
+These commands run `agent-exporter` without installing.
+
+```bash
+bunx agent-exporter@latest # bun
+
+npx agent-exporter@latest # npm
+```
+
+### Option 2: Install
+
+```bash
+bun install -g agent-exporter # bun
+
+npm install -g agent-exporter # npm
+```
+
 ## Documentation
 
 For detailed information on installation, usage, and development, please see the [full documentation](./docs/index.md).
