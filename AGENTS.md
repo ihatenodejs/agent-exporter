@@ -1,4 +1,4 @@
-Agent Exporter is a CLI tool for tracking and analyzing LLM usage costs across multiple AI agent providers (Oh My Pi, OpenCode, Claude Code/CCUsage, Codex). It uses SQLite for storage, calculates costs using @pydantic/genai-prices with a fallback pricing database, and exports data in various formats.
+Agent Exporter is a CLI tool for tracking and analyzing LLM usage costs across multiple AI agent providers (Oh My Pi, OpenCode, Claude Code/CCUsage, Codex). It uses SQLite for storage, calculates costs using cached LiteLLM pricing data with a fallback pricing database, and exports data in various formats.
 
 ## Development Commands
 
@@ -47,7 +47,7 @@ bun link
 
 1. **Providers** (src/providers/) fetch raw usage data from each platform
 2. **DatabaseManager** (src/database/) stores unified messages in SQLite
-3. **Pricing** (src/core/pricing.ts) resolves Oh My Pi stored/catalog costs, then genai-prices → fallback database → $0
+3. **Pricing** (src/core/pricing.ts, src/core/pricing-sync.ts) resolves cached LiteLLM pricing → fallback database → $0
 4. **Exporters** (src/exporters/) transform data into output formats
 5. **CLI** (src/cli.ts) orchestrates everything via Commander.js
 
@@ -62,10 +62,9 @@ bun link
 
 **Pricing Resolution**:
 
-1. Oh My Pi: preserve non-zero recorded totals; otherwise use the bundled `@oh-my-pi/pi-catalog` rates
-2. Primary: `@pydantic/genai-prices` via `calcPrice()`; Oh My Pi wrapper records search without the wrapper provider ID
-3. Fallback: `src/core/database/prices.ts` for exact and regex-matched custom prices
-4. Default: $0 for unknown models
+1. Primary: Cached LiteLLM pricing (`model_pricing` table in SQLite), fetched on demand when a sync encounters a new model or 20 minutes have elapsed since the last pricing sync
+2. Fallback: `src/core/database/prices.ts` for exact and regex-matched custom prices
+3. Default: $0 for unknown models
 
 **Database Schema**: Single `messages` table with indexed fields (date, provider, model, session_id) and `sync_state` table for tracking last sync per provider.
 
@@ -85,7 +84,8 @@ bun link
 
 - **src/cli.ts** - CLI commands using Commander.js and Ink for UI rendering
 - **src/core/types.ts** - TypeScript interfaces and Zod schemas
-- **src/core/pricing.ts** - Cost calculation logic with genai-prices integration
+- **src/core/pricing.ts** - Cost calculation logic with LiteLLM pricing resolution
+- **src/core/pricing-sync.ts** - On-demand LiteLLM pricing fetch, cache invalidation, and hydration
 - **src/core/aggregator.ts** - Daily usage aggregation logic and factory functions
 - **src/core/date-utils.ts** - Date validation, period parsing, and range utilities
 - **src/core/error-utils.ts** - Centralized error handling and normalization
@@ -178,7 +178,7 @@ export class YourProviderAdapter implements MessagesProviderAdapter {
 
 ## Adding Custom Model Prices
 
-Edit `src/core/database/prices.ts` to add models not in genai-prices:
+Edit `src/core/database/prices.ts` to add models not in LiteLLM:
 
 ```typescript
 export const FALLBACK_PRICES: FallbackModelPrice[] = [

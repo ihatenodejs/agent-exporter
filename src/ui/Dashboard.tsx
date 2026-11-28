@@ -84,6 +84,7 @@ interface DashboardProps {
   readonly lastUpdated: Date;
   readonly isSyncing?: boolean;
   readonly isLoading?: boolean;
+  readonly pricingWarning?: string | null;
 }
 
 export const Dashboard = ({
@@ -100,6 +101,7 @@ export const Dashboard = ({
   lastUpdated,
   isSyncing = false,
   isLoading = false,
+  pricingWarning = null,
 }: DashboardProps): ReactElement => {
   const {exit} = useApp();
   const [autoRefresh, setAutoRefresh] = useState(true);
@@ -804,6 +806,12 @@ export const Dashboard = ({
 
       {/* Mini Tables */}
       {miniTablesContent}
+
+      {pricingWarning ? (
+        <Box marginBottom={1}>
+          <Text color="yellow">⚠ {pricingWarning}</Text>
+        </Box>
+      ) : null}
 
       {/* Usage & Cost Charts */}
       {isWideLayout ? (

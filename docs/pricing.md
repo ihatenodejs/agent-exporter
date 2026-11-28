@@ -2,20 +2,21 @@
 
 Agent Exporter uses a two-tier pricing system:
 
-1. **Primary: @pydantic/genai-prices** - Automatic pricing for hundreds of popular models
-2. **Fallback: Internal database** - Custom pricing for models not in genai-prices
+1. **Primary: LiteLLM pricing cache** - On-demand pricing from LiteLLM's `model_prices_and_context_window.json`, cached in SQLite only for models you have used
+2. **Fallback: Internal database** - Custom pricing for models not in LiteLLM
 
 ## Primary Pricing Source
 
-[@pydantic/genai-prices](https://github.com/pydantic/genai-prices) provides:
+[LiteLLM's model pricing database](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json) provides:
 
-- **Up-to-date pricing** for lots of models from various providers
-- **Cache token support** - includes prompt caching costs for supported models
-- **No API key required** - pricing data is embedded in the package
+- **Up-to-date pricing** across providers without bundling a large static file
+- **Cache token support** - includes cache creation and cache read costs
+- **On-demand SQLite caching** - fetched when a sync encounters a new model or 20 minutes have elapsed since the last pricing sync, storing rates only for used models
+- **Resilient fallback** - if a fetch fails, cached prices are preserved and a compact warning is shown (including in `agent-exporter live`)
 
 ## Fallback Pricing Database
 
-For models not found in genai-prices, the tool checks an internal fallback database in `src/core/database/prices.ts`.
+For models not found in LiteLLM, the tool checks an internal fallback database in `src/core/database/prices.ts`.
 
 ### Adding Custom Prices
 
@@ -51,6 +52,6 @@ When searching the fallback pricing database for a model identifier, candidate m
 
 ## Pricing Priority
 
-1. **genai-prices** - Checked first for all models
-2. **Fallback database** - Used if model not found in genai-prices
+1. **LiteLLM cache** - Checked first for all models
+2. **Fallback database** - Used if model not found in the LiteLLM cache
 3. **Zero cost** - Models not found in either source default to $0
