@@ -160,6 +160,68 @@ describe('CLI range', () => {
       await removeTemporaryDatabasePath(databasePath);
     }
   });
+
+  it('filters stats output by --provider', async () => {
+    const databasePath = await createTemporaryDatabasePath();
+    const databaseManager = new DatabaseManager(
+      initializeDatabase(databasePath),
+    );
+    const anthropicMessage: UnifiedMessage = {
+      id: 'range-provider-anthropic',
+      sessionId: 'range-provider-session-1',
+      provider: 'anthropic',
+      model: 'claude-sonnet-4-5',
+      inputTokens: 100,
+      outputTokens: 50,
+      reasoningTokens: 0,
+      cacheCreationTokens: 0,
+      cacheReadTokens: 0,
+      cost: 0.25,
+      timestamp: Date.UTC(2026, 7, 16, 10),
+      date: '2026-08-16',
+    };
+    const openaiMessage: UnifiedMessage = {
+      id: 'range-provider-openai',
+      sessionId: 'range-provider-session-2',
+      provider: 'openai',
+      model: 'gpt-4o',
+      inputTokens: 200,
+      outputTokens: 100,
+      reasoningTokens: 0,
+      cacheCreationTokens: 0,
+      cacheReadTokens: 0,
+      cost: 0.5,
+      timestamp: Date.UTC(2026, 7, 16, 11),
+      date: '2026-08-16',
+    };
+    let databaseClosed = false;
+
+    try {
+      databaseManager.insertMessages([anthropicMessage, openaiMessage]);
+      databaseManager.close();
+      databaseClosed = true;
+
+      const filtered = await runCli(
+        'range',
+        '--start',
+        '2026-08-16',
+        '--end',
+        '2026-08-16',
+        '--provider',
+        'anthropic',
+        '--db',
+        databasePath,
+      );
+
+      expect(filtered.exitCode).toBe(0);
+      expect(filtered.output).toContain('Messages 1');
+      expect(filtered.output).toContain(anthropicMessage.model);
+      expect(filtered.output).not.toContain(openaiMessage.model);
+    } finally {
+      if (!databaseClosed) databaseManager.close();
+      await removeTemporaryDatabasePath(databasePath);
+    }
+  });
 });
 
 describe('CLI exporter date bounds and history', () => {
@@ -644,4 +706,14 @@ describe('CLI help', () => {
     expect(output).toContain(`Usage: agent-exporter ${command}`);
     expect(output).toContain('-h, --help');
   });
+
+  it.each(['live', 'daily', 'weekly', 'monthly', 'yearly', 'range'])(
+    'advertises --provider option for %s',
+    async (command) => {
+      const {exitCode, output} = await runCli(command, '--help');
+
+      expect(exitCode).toBe(0);
+      expect(output).toContain('-p, --provider <provider>');
+    },
+  );
 });
