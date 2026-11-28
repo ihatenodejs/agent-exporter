@@ -62,8 +62,11 @@ async function runCommand(
     executable = process.env.COMSPEC ?? 'cmd.exe';
     const quoteCmdArg = (arg: string): string =>
       /[\s"&|<>^()]/.test(arg) ? `"${arg.replace(/"/g, '""')}"` : arg;
+    // Do not quote bare command names such as `npm.cmd`. cmd only resolves
+    // `%~dp0` to the script's directory when the name is passed unquoted;
+    // quoting it makes npm look for its own files in the current directory.
     const quotedCommand = [
-      `"${first.replace(/"/g, '""')}"`,
+      quoteCmdArg(first),
       ...cmd.slice(1).map(quoteCmdArg),
     ].join(' ');
     args = ['/d', '/s', '/c', `"${quotedCommand}"`];
