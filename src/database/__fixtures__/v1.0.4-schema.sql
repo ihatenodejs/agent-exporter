@@ -1,0 +1,49 @@
+-- Schema created by agent-exporter v1.0.4 (src/database/schema.ts at tag v1.0.4).
+-- Kept verbatim so migration tests can build a database that predates this branch.
+CREATE TABLE IF NOT EXISTS messages (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  model TEXT NOT NULL,
+  input_tokens INTEGER NOT NULL,
+  output_tokens INTEGER NOT NULL,
+  reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+  cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+  cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+  cost REAL NOT NULL,
+  timestamp INTEGER NOT NULL,
+  date TEXT NOT NULL,
+  created_at INTEGER DEFAULT (unixepoch())
+);
+
+CREATE INDEX IF NOT EXISTS idx_messages_date ON messages(date);
+CREATE INDEX IF NOT EXISTS idx_messages_provider ON messages(provider);
+CREATE INDEX IF NOT EXISTS idx_messages_model ON messages(model);
+CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id);
+
+CREATE TABLE IF NOT EXISTS sync_state (
+  provider TEXT PRIMARY KEY,
+  last_sync_timestamp INTEGER NOT NULL,
+  last_message_id TEXT
+);
+
+CREATE TABLE IF NOT EXISTS harness_state (
+  name TEXT PRIMARY KEY,
+  enabled INTEGER NOT NULL CHECK (enabled IN (0, 1))
+);
+
+CREATE TABLE IF NOT EXISTS model_pricing (
+  model TEXT PRIMARY KEY,
+  input_per_1m REAL NOT NULL,
+  output_per_1m REAL NOT NULL,
+  cache_write_per_1m REAL NOT NULL DEFAULT 0,
+  cache_read_per_1m REAL NOT NULL DEFAULT 0,
+  provider_name TEXT,
+  litellm_model TEXT,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pricing_sync_state (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  last_sync_timestamp INTEGER NOT NULL
+);

@@ -1,0 +1,44 @@
+[
+  {
+    "id": "golden-anthropic-boundary-end",
+    "sessionId": "golden-session-anthropic-1",
+    "provider": "anthropic",
+    "model": "claude-sonnet-4-5",
+    "inputTokens": 1000,
+    "outputTokens": 500,
+    "reasoningTokens": 0,
+    "cacheCreationTokens": 100,
+    "cacheReadTokens": 200,
+    "cost": 1.5,
+    "timestamp": 1709683199000,
+    "date": "2024-03-05"
+  },
+  {
+    "id": "golden-anthropic-boundary-start",
+    "sessionId": "golden-session-anthropic-1",
+    "provider": "anthropic",
+    "model": "claude-sonnet-4-5",
+    "inputTokens": 10,
+    "outputTokens": 5,
+    "reasoningTokens": 0,
+    "cacheCreationTokens": 0,
+    "cacheReadTokens": 0,
+    "cost": 0.25,
+    "timestamp": 1709683200000,
+    "date": "2024-03-06"
+  },
+  {
+    "id": "golden-openai-midnight",
+    "sessionId": "golden-session-openai-1",
+    "provider": "openai",
+    "model": "gpt-4o",
+    "inputTokens": 2000,
+    "outputTokens": 1000,
+    "reasoningTokens": 0,
+    "cacheCreationTokens": 0,
+    "cacheReadTokens": 0,
+    "cost": 2.0,
+    "timestamp": 1709640000000,
+    "date": "2024-03-05"
+  }
+]

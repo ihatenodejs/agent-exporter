@@ -1,0 +1,15 @@
+{
+  "daily": [
+    {
+      "date": "2024-03-05",
+      "inputTokens": "many",
+      "outputTokens": 5,
+      "cacheCreationTokens": 0,
+      "cacheReadTokens": 0,
+      "totalTokens": 15,
+      "totalCost": 0.5,
+      "modelsUsed": "claude-sonnet-4-5",
+      "modelBreakdowns": []
+    }
+  ]
+}

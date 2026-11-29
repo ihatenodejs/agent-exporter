@@ -1,0 +1,21 @@
+{
+  "id": "msg_synthetic_assistant",
+  "role": "assistant",
+  "sessionID": "ses_synthetic-1",
+  "modelID": "claude-sonnet-4-5",
+  "providerID": "anthropic",
+  "tokens": {
+    "input": 50,
+    "output": 80,
+    "reasoning": 12,
+    "cache": {
+      "write": 4,
+      "read": 3
+    }
+  },
+  "cost": 1.25,
+  "time": {
+    "created": 1709632800000,
+    "completed": 1709632860000
+  }
+}
