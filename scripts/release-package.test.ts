@@ -480,6 +480,47 @@ describe('checksums and manifest', () => {
     expect(validation.ok).toBe(true);
   });
 
+  test('packageRelease embeds the planned version into compiled native binaries', async () => {
+    const target = hostNativeTarget();
+    if (target === undefined) {
+      return;
+    }
+
+    const workspace = await createWorkspace('agent-exporter-pkg-version-');
+    const outputDir = join(workspace, 'out');
+    const notesPath = join(workspace, 'RELEASE_NOTES.md');
+    const changelogPath = join(workspace, 'CHANGELOG.md');
+    await writeFile(notesPath, '## Release\n\n- test\n', 'utf8');
+    await writeFile(changelogPath, '# Changelog\n', 'utf8');
+
+    const plannedVersion = '1.0.5-test.1';
+    const result = await packageRelease({
+      changelogPath,
+      channel: 'dev',
+      checkoutDir: repositoryRoot,
+      outputDir,
+      releaseNotesPath: notesPath,
+      repository: 'ihatenodejs/agent-exporter',
+      runAttempt: '1',
+      runId: '12345',
+      sourceSha: SOURCE_SHA,
+      targets: [target.target],
+      toolchain: {bun: '1.4.5', node: '24.18.1', npm: '11.16.0'},
+      version: plannedVersion,
+    });
+
+    const extractDir = join(workspace, 'extracted');
+    const extracted = await extractReleaseArchive({
+      archivePath: result.nativeArchives[0].archivePath,
+      destinationDir: extractDir,
+    });
+    const smoked = await smokeNativeBinary({
+      binaryPath: extracted.binaryPath,
+      expectedVersion: plannedVersion,
+    });
+    expect(smoked.version).toBe(plannedVersion);
+  });
+
   test('rejects a tampered artifact, a version mismatch and an unknown file', async () => {
     const workspace = await createWorkspace('agent-exporter-manifest-bad-');
     const directory = join(workspace, 'artifacts');

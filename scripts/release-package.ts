@@ -7,6 +7,7 @@ import {
   readFile,
   rm,
   stat,
+  symlink,
   writeFile,
 } from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -1224,6 +1225,33 @@ async function produceReleaseArtifacts(
     workDir,
   });
 
+  // Reuse the bumped staging tree for native compilation so compiled binaries
+  // and packageJsonHash match the planned version instead of the unbumped
+  // checkout. Link node_modules only after npm pack so dependencies never enter
+  // the tarball staging step.
+  const stageDir = join(workDir, 'stage');
+  const checkoutRoot = resolve(options.checkoutDir);
+  const checkoutTsconfig = join(checkoutRoot, 'tsconfig.json');
+  try {
+    await copyFile(checkoutTsconfig, join(stageDir, 'tsconfig.json'));
+  } catch {
+    // tsconfig.json is optional when compiling standalone CLI sources
+  }
+  const checkoutNodeModules = join(checkoutRoot, 'node_modules');
+  const stageNodeModules = join(stageDir, 'node_modules');
+  try {
+    const nodeModulesStat = await stat(checkoutNodeModules);
+    if (nodeModulesStat.isDirectory()) {
+      await symlink(
+        checkoutNodeModules,
+        stageNodeModules,
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
+    }
+  } catch {
+    // Fake command-runner tests may omit node_modules in synthetic checkouts
+  }
+
   const targetNames = options.targets ?? [...RELEASE_MANIFEST_TARGETS];
   const nativeArchives: NativeArchive[] = [];
   for (const name of targetNames) {
@@ -1235,7 +1263,7 @@ async function produceReleaseArtifacts(
     }
     nativeArchives.push(
       await buildNativeArchive({
-        checkoutDir: options.checkoutDir,
+        checkoutDir: stageDir,
         outputDir,
         target,
         run,
@@ -1327,7 +1355,7 @@ async function produceReleaseArtifacts(
     changelogPath: options.changelogPath,
     channel: options.channel,
     directory: outputDir,
-    packageJsonPath: join(resolve(options.checkoutDir), 'package.json'),
+    packageJsonPath: join(stageDir, 'package.json'),
     releaseNotesPath: releaseNotesTarget,
     repository: options.repository,
     runAttempt: options.runAttempt,

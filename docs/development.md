@@ -133,7 +133,7 @@ The smoke script (`scripts/package-smoke.ts`) performs an end-to-end installatio
 
 ### Platform Verification Status
 
-The packaging smoke harness has been verified locally on macOS. A multi-platform continuous integration matrix covering `ubuntu-latest`, `macos-latest`, and `windows-latest` has been added to `.github/workflows/quality-checks.yml`. However, live Ubuntu and Windows runner execution evidence has not yet been collected in this environment, and contributors do not have authorization to push or trigger release workflows. Cross-platform portability is therefore not claimed as proven until CI matrix results are verified across all three operating systems.
+The packaging smoke harness has been verified locally on macOS. A multi-platform continuous integration matrix covering `ubuntu-latest`, `macos-latest`, and `windows-latest` is configured in `.github/workflows/verify.yml` behind the `Test & Build Gate`. Cross-platform portability is verified by that CI matrix rather than claimed from local macOS execution alone.
 
 ## Financial Persistence Safety Gate
 

@@ -92,6 +92,7 @@ export function parseBooleanish(value: string | undefined): boolean {
 }
 
 function classifyJob(
+  jobId: GateJobId,
   result: JobResult,
   docsOnlyConfirmed: boolean,
 ): GateVerdict {
@@ -99,7 +100,9 @@ function classifyJob(
     case 'success':
       return 'pass';
     case 'skipped':
-      return docsOnlyConfirmed ? 'expected skip' : 'fail';
+      return docsOnlyConfirmed && jobId !== 'quality'
+        ? 'expected skip'
+        : 'fail';
     case 'failure':
     case 'cancelled':
     case 'unknown':
@@ -160,7 +163,7 @@ export function evaluateGate(
   }
 
   for (const job of jobs) {
-    const verdict = classifyJob(job.result, docsOnlyConfirmed);
+    const verdict = classifyJob(job.id, job.result, docsOnlyConfirmed);
     rows.push({id: job.id, result: job.result, verdict});
     if (verdict === 'fail') {
       failures.push(describeJobFailure(job));

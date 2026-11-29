@@ -16,7 +16,7 @@ job is suppressed while the switch is off.
   rulesets, and Actions.
 - Owner access to the `agent-exporter` package on npmjs.com.
 - Two GitHub Apps installed on the repository:
-  - release app — `Contents: write`, `Pull requests: write`;
+  - release app — `Contents: write`, `Pull requests: write`, `Checks: read`;
   - pull request app — `Contents: read`, `Pull requests: write`.
 - The cutover pull request merged into `dev`.
 
@@ -49,25 +49,25 @@ every direct write:
 From then on those branches only move through Promote Release, which runs as the
 release app. Do not push to them by hand and never force push them.
 
-## 4. Install the identities
+## 4. Create the release environments and install the identities
 
-1. Store `RELEASE_APP_ID` and `RELEASE_APP_PRIVATE_KEY` as repository secrets.
-2. Store `PR_APP_ID` and `PR_APP_PRIVATE_KEY` as repository secrets.
-3. Confirm both apps are installed on this repository only, and that the release
-   app is listed as a bypass actor on the release branch rulesets.
+1. Settings -> Environments -> New environment: `release-promotion`, restricted
+   to the `main` branch only.
+2. Settings -> Environments -> New environment: `release-publication`, with the
+   owner (or a release reviewer team) as a required reviewer and restricted to
+   the `release/main` and `release/dev` branches.
+3. Store `RELEASE_APP_ID` and `RELEASE_APP_PRIVATE_KEY` as environment secrets
+   on **both** `release-promotion` and `release-publication` (never as
+   repository-wide secrets, so unreviewed feature branches cannot access the
+   release app key).
+4. Store `PR_APP_ID` and `PR_APP_PRIVATE_KEY` as repository secrets (used only
+   by `open-pull-request.yml` on `dev`).
+5. Confirm both apps are installed on this repository only, and that the release
+   app is listed as a bypass actor on the release branch and `v*` tag rulesets.
 
 Do not store an npm token. Publication authenticates through OIDC trusted
 publishing; a token would silently reintroduce the long-lived credential this
 cutover removes.
-
-## 5. Create the publication environment
-
-1. Settings -> Environments -> New environment: `release-publication`.
-2. Add the owner (or a release reviewer team) as a required reviewer.
-3. Restrict the environment to the `release/main` and `release/dev` branches.
-
-The publish job declares this environment, so the npm OIDC binding and any
-required review only apply to publication.
 
 ## 6. Apply the rulesets
 

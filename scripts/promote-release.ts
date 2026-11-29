@@ -162,9 +162,9 @@ export function readRemoteRef(
  */
 export function createGateProbe(options: GateProbeOptions): GateProbe {
   const run = options.run ?? defaultCommandRunner;
-  const query = `check-runs?check_name=${encodeURIComponent(GATE_CHECK_NAME)}&per_page=1`;
+  const query = `check-runs?check_name=${encodeURIComponent(GATE_CHECK_NAME)}&filter=latest&per_page=10`;
   const expression =
-    '.check_runs[0] | if . == null then "missing" else .status + "/" + (.conclusion // "none") end';
+    '.check_runs | if length == 0 then "missing" elif all(.status == "completed" and .conclusion == "success") then "completed/success" else (map(.status + "/" + (.conclusion // "none")) | join(",")) end';
   return (sha: string): GateReport => {
     const result = run(
       [

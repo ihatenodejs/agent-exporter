@@ -107,17 +107,16 @@ describe('evaluateGate with a full verification', () => {
 describe('evaluateGate with an expected docs-only skip', () => {
   const detected: DetectorState = {result: 'success', docsOnly: true};
 
-  test('accepts skipped jobs as an expected skip', () => {
+  test('rejects skipping quality even on a docs-only PR', () => {
     const allSkipped = allSuccess.map((job) => ({
       id: job.id,
       result: 'skipped' as const,
     }));
     const evaluation = evaluateGate(allSkipped, detected);
-    expect(evaluation.passed).toBe(true);
-    expect(evaluation.failures).toEqual([]);
-    expect(
-      evaluation.rows.every((row) => row.verdict === 'expected skip'),
-    ).toBe(true);
+    expect(evaluation.passed).toBe(false);
+    expect(evaluation.failures).toEqual([
+      'quality: was skipped without an expected documentation-only skip',
+    ]);
   });
 
   test('accepts a mixed run where some jobs still executed', () => {

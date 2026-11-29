@@ -124,7 +124,8 @@ export function buildDesiredRulesets(): DesiredRuleset[] {
       name: 'release-branches',
       target: 'branch',
       include: ['refs/heads/release/dev', 'refs/heads/release/main'],
-      purpose: 'short-lived version bump branches merge back through a review',
+      purpose:
+        'permanent release branches accept updates only via promotion and metadata sync',
       rules: [
         {type: 'deletion'},
         {type: 'non_fast_forward'},

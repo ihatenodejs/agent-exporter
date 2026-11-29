@@ -163,7 +163,7 @@ const GATE_SUCCESS = 'success';
 const COMMIT_SHA_PATTERN = /^[0-9a-f]{40}$/;
 const PR_NUMBER_PATTERN = /\/pull\/(\d+)/;
 const MISSING_FROM_REGISTRY_PATTERN =
-  /e404|404|not in this registry|not found|no match found/i;
+  /\bE404\b|404 Not Found|is not in this registry|release not found|HTTP 404/i;
 const ALREADY_EXISTS_PATTERN =
   /already exists|already been taken|a pull request already exists/i;
 
@@ -1084,16 +1084,24 @@ async function synchronizeMetadata(
 
   const pullRequest = resolveBackmerge(context, tip);
   if (pullRequest !== undefined) {
-    actions.push(`backmerge:${pullRequest}`);
+    actions.push(`backmerge:${pullRequest.number}`);
+    if (pullRequest.created) {
+      mutations += 1;
+    }
   }
 
-  return {actions, branchTip: tip, mutations, pullRequest};
+  return {
+    actions,
+    branchTip: tip,
+    mutations,
+    pullRequest: pullRequest?.number,
+  };
 }
 
 function resolveBackmerge(
   context: PublishContext,
   branchTip: string,
-): number | undefined {
+): {readonly number: number; readonly created: boolean} | undefined {
   const {branch, manifest, remote, repositoryPath, run, tag} = context;
   const devTip = readRemoteRef(
     repositoryPath,
@@ -1121,7 +1129,7 @@ function resolveBackmerge(
 
   const existing = findOpenPullRequest(run, repositoryPath, branch);
   if (existing !== undefined) {
-    return existing;
+    return {number: existing, created: false};
   }
 
   const body = [
@@ -1153,14 +1161,17 @@ function resolveBackmerge(
   );
   if (result.code !== 0) {
     if (ALREADY_EXISTS_PATTERN.test(result.stderr)) {
-      return findOpenPullRequest(run, repositoryPath, branch);
+      const found = findOpenPullRequest(run, repositoryPath, branch);
+      return found === undefined ? undefined : {number: found, created: false};
     }
     throw new Error(
       `could not open the backmerge pull request: ${result.stderr.trim()}`,
     );
   }
   const match = PR_NUMBER_PATTERN.exec(result.stdout);
-  return match === null ? undefined : Number.parseInt(match[1], 10);
+  return match === null
+    ? undefined
+    : {number: Number.parseInt(match[1], 10), created: true};
 }
 
 // ---------------------------------------------------------------------------

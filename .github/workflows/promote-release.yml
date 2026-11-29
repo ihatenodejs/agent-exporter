@@ -41,6 +41,7 @@ jobs:
   promote:
     name: Promote to release branch
     runs-on: ubuntu-latest
+    environment: release-promotion
     steps:
       - name: Require the default branch
         if: github.ref != 'refs/heads/main'
@@ -57,7 +58,7 @@ jobs:
           app-id: ${{ secrets.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           permission-contents: write
-          permission-workflows: write
+          permission-checks: read
 
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
