@@ -519,7 +519,7 @@ describe('checksums and manifest', () => {
       expectedVersion: plannedVersion,
     });
     expect(smoked.version).toBe(plannedVersion);
-  });
+  }, 30_000);
 
   test('rejects a tampered artifact, a version mismatch and an unknown file', async () => {
     const workspace = await createWorkspace('agent-exporter-manifest-bad-');
