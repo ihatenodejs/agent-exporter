@@ -65,6 +65,8 @@ export interface PublishRequest {
 }
 
 export interface PublishDependencies {
+  readonly npmValidationAttempts?: number;
+  readonly npmValidationPollIntervalMs?: number;
   readonly run?: CommandRunner;
 }
 
@@ -113,6 +115,8 @@ interface ValidatedRelease {
 }
 
 interface PublishContext extends ValidatedRelease {
+  readonly npmValidationAttempts?: number;
+  readonly npmValidationPollIntervalMs?: number;
   readonly remote: string;
   readonly repositoryPath: string;
   readonly run: CommandRunner;
@@ -765,7 +769,31 @@ function notesRelativePath(context: PublishContext): string {
   return notesFile.relativePath;
 }
 
-function publishToNpm(context: PublishContext): NpmOutcome {
+const NPM_VALIDATION_DEFAULT_ATTEMPTS = 36;
+const NPM_VALIDATION_DEFAULT_INTERVAL_MS = 5_000;
+
+async function waitForPublishedIntegrity(
+  run: CommandRunner,
+  repositoryPath: string,
+  version: string,
+  attempts: number,
+  intervalMs: number,
+): Promise<string | undefined> {
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    const integrity = readPublishedIntegrity(run, repositoryPath, version);
+    if (integrity !== undefined) {
+      return integrity;
+    }
+    if (attempt < attempts && intervalMs > 0) {
+      await new Promise<void>((resolveDelay) => {
+        setTimeout(resolveDelay, intervalMs);
+      });
+    }
+  }
+  return undefined;
+}
+
+async function publishToNpm(context: PublishContext): Promise<NpmOutcome> {
   const {channel, repositoryPath, run, tarballPath, tarballSri, version} =
     context;
   const existing = readPublishedIntegrity(run, repositoryPath, version);
@@ -801,7 +829,15 @@ function publishToNpm(context: PublishContext): NpmOutcome {
     `npm publish ${NPM_PACKAGE_NAME}@${version}`,
   );
 
-  const published = readPublishedIntegrity(run, repositoryPath, version);
+  // npmjs.com places newly uploaded OIDC packages into an automated
+  // "Validating" state for ~30-90s before `npm view` can resolve them.
+  const published = await waitForPublishedIntegrity(
+    run,
+    repositoryPath,
+    version,
+    context.npmValidationAttempts ?? NPM_VALIDATION_DEFAULT_ATTEMPTS,
+    context.npmValidationPollIntervalMs ?? NPM_VALIDATION_DEFAULT_INTERVAL_MS,
+  );
   if (published === undefined) {
     hardStop(
       `npm publish reported success, but ${NPM_PACKAGE_NAME}@${version} is not in the registry`,
@@ -1250,6 +1286,8 @@ export async function publishOrRecoverRelease(
 
   const context: PublishContext = {
     ...validated,
+    npmValidationAttempts: dependencies.npmValidationAttempts,
+    npmValidationPollIntervalMs: dependencies.npmValidationPollIntervalMs,
     remote,
     repositoryPath,
     run,
@@ -1268,7 +1306,7 @@ export async function publishOrRecoverRelease(
   apply(ensureReleaseTag(context));
   const draft = await prepareDraftRelease(context);
   apply(draft);
-  const npm = publishToNpm(context);
+  const npm = await publishToNpm(context);
   apply(npm);
   apply(finalizeRelease(context, draft.published));
   const metadata = await synchronizeMetadata(context, tip);
