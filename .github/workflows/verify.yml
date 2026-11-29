@@ -1,0 +1,230 @@
+name: Verify
+
+# Deterministic verification for every branch that can reach a release.
+#
+# `Test & Build Gate` is the single required status check for `dev` and `main`
+# branch protection. It does not run any verification itself: it reads the
+# upstream job results and fails closed, so a cancelled job, an unexpected skip,
+# or a missing result can never be mistaken for success. The evaluation logic
+# lives in `scripts/ci-gate.ts` and is covered by `bun test`.
+#
+# The docs-only fast path only applies to `pull_request` events. Pushes and
+# manual dispatches always run the full suite, and the changed-path classifier
+# is deliberately narrow: any non-Markdown change, rename, workflow edit, or
+# dependency change takes the full path.
+
+on:
+  pull_request:
+    branches:
+      - main
+      - dev
+  push:
+    branches:
+      - main
+      - dev
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: '${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}'
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    name: Changed files
+    runs-on: ubuntu-latest
+    outputs:
+      docs_only: ${{ steps.classify.outputs.docs_only }}
+      reason: ${{ steps.classify.outputs.reason }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+
+      - name: Classify changed paths
+        id: classify
+        env:
+          DOCS_ONLY_ALLOWED: ${{ github.event_name == 'pull_request' }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$DOCS_ONLY_ALLOWED" != 'true' ]; then
+            {
+              echo 'docs_only=false'
+              echo "reason=$GITHUB_EVENT_NAME always runs the full suite"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git diff --name-only --no-renames --diff-filter=ACDMRT \
+            "$BASE_SHA...$HEAD_SHA" |
+            bun run scripts/ci-gate.ts changes
+
+  quality:
+    name: Quality
+    needs:
+      - changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.18.1'
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Validate pull request title
+        if: github.event_name == 'pull_request'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: bun run scripts/ci-gate.ts title --title "$PR_TITLE"
+
+      - name: Run repository audit
+        run: bun run audit
+
+  tests:
+    name: Tests
+    needs:
+      - changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.18.1'
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Run tests
+        run: bun test
+
+  native_build:
+    name: Native build
+    needs:
+      - changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.18.1'
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build native binary
+        run: bun run build
+
+      - name: Smoke test native binary
+        run: |
+          set -euo pipefail
+          ./dist/agent-exporter --version
+          ./dist/agent-exporter --help > /dev/null
+          ./dist/agent-exporter json --db :memory:
+
+  package_smoke:
+    name: Package smoke (${{ matrix.os }})
+    needs:
+      - changes
+    if: needs.changes.outputs.docs_only != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.18.1'
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Run package smoke test
+        run: bun run package:smoke
+
+  gate:
+    name: 'Test & Build Gate'
+    if: always()
+    needs:
+      - changes
+      - quality
+      - tests
+      - native_build
+      - package_smoke
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+
+      - name: Evaluate gate
+        env:
+          GATE_CHANGES_RESULT: ${{ needs.changes.result }}
+          GATE_CHANGES_DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          GATE_QUALITY_RESULT: ${{ needs.quality.result }}
+          GATE_TESTS_RESULT: ${{ needs.tests.result }}
+          GATE_NATIVE_BUILD_RESULT: ${{ needs.native_build.result }}
+          GATE_PACKAGE_SMOKE_RESULT: ${{ needs.package_smoke.result }}
+        run: bun run scripts/ci-gate.ts gate
