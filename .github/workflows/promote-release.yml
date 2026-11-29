@@ -1,0 +1,92 @@
+name: Promote Release
+
+# The only supported way to move a protected release branch.
+#
+# Release-branch rulesets accept updates from the release app, so a promotion
+# runs as that app: it validates the channel pairing, requires the reviewed
+# integration head to be the commit the caller names, requires `Test & Build
+# Gate` to have succeeded for that commit, and then merges the source into the
+# target without force. A promotion that adds no commit is a no-op.
+#
+# The `release-publication` concurrency group is shared with Release, so a
+# promotion and the release it triggers never overlap.
+#
+# The promotion logic lives in `scripts/promote-release.ts` and is covered by
+# `bun test`; this workflow only supplies the identity and the inputs.
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Release channel to promote
+        required: true
+        type: choice
+        options:
+          - dev
+          - stable
+      expected_sha:
+        description: Full 40 character SHA of the reviewed integration head
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  # Shared with Release so promotions and releases serialize.
+  group: release-publication
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    name: Promote to release branch
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require the default branch
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo '::error::Run Promote Release from the main branch.'
+          exit 1
+
+      # The app must be installed on the repository and listed as a bypass
+      # actor on the release-branch rulesets.
+      - name: Create release identity token
+        id: release-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-workflows: write
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ steps.release-token.outputs.token }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.18.1'
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Promote the reviewed head
+        env:
+          GH_TOKEN: ${{ steps.release-token.outputs.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_CHANNEL: ${{ inputs.channel }}
+          RELEASE_EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          set -euo pipefail
+          bun run scripts/promote-release.ts promote \
+            --channel "$RELEASE_CHANNEL" \
+            --expected-sha "$RELEASE_EXPECTED_SHA"
