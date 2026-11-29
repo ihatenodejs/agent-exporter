@@ -737,6 +737,18 @@ describe('release publication', () => {
     ).toContain(RELEASE_NOTES.split('\n')[0]);
   });
 
+  test('the metadata commit stays verifiable for the backmerge pull request', async () => {
+    const scenario = await createScenario({channel: 'stable'});
+
+    await publishOrRecoverRelease(scenario.request, {run: scenario.run});
+
+    const subject = scenario
+      .git(['log', '-1', '--format=%s', scenario.branchTip()])
+      .trim();
+    expect(subject).toBe(`chore(release): sync v${scenario.version} metadata`);
+    expect(subject).not.toMatch(/\[(?:skip ci|ci skip|no ci|skip actions)\]/i);
+  });
+
   test('a complete release is a no-op on retry', async () => {
     const scenario = await createScenario({channel: 'stable'});
     const first = await publishOrRecoverRelease(scenario.request, {
@@ -927,6 +939,23 @@ describe('release publication', () => {
       join(scenario.stateDirectory, 'npm.json'),
     ).catch(() => undefined);
     expect(npmState).toBeUndefined();
+  });
+});
+
+describe('release workflow trigger', () => {
+  test('ignores a metadata-only push to a release branch', async () => {
+    const raw = await readFile(
+      join(import.meta.dir, '..', '.github', 'workflows', 'release.yml'),
+      'utf8',
+    );
+    const workflow = Bun.YAML.parse(raw) as Record<string, unknown>;
+    const triggers = (workflow.on ?? workflow.true) as Record<string, unknown>;
+    const push = triggers.push as {
+      branches?: string[];
+      'paths-ignore'?: string[];
+    };
+    expect(push.branches).toEqual(['release/main', 'release/dev']);
+    expect(push['paths-ignore']).toEqual(['CHANGELOG.md', 'package.json']);
   });
 });
 
