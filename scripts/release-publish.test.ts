@@ -555,7 +555,7 @@ async function createScenario(options: ScenarioOptions): Promise<Scenario> {
 function isTagCreation(command: readonly string[]): boolean {
   return (
     command[0] === 'git' &&
-    command[1] === 'tag' &&
+    command.includes('tag') &&
     command.includes('--annotate')
   );
 }

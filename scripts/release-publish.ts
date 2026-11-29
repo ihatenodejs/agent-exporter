@@ -627,7 +627,19 @@ function ensureReleaseTag(context: PublishContext): PhaseOutcome {
   } else if (localCommit === undefined) {
     runChecked(
       run,
-      ['git', 'tag', '--annotate', '--message', tag, tag, sourceSha],
+      [
+        'git',
+        '-c',
+        `user.name=${BOT_NAME}`,
+        '-c',
+        `user.email=${BOT_EMAIL}`,
+        'tag',
+        '--annotate',
+        '--message',
+        tag,
+        tag,
+        sourceSha,
+      ],
       repositoryPath,
       `create tag ${tag}`,
     );
