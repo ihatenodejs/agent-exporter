@@ -32,6 +32,13 @@ on:
     branches:
       - release/main
       - release/dev
+    # The metadata commit that records the version and CHANGELOG lands after the
+    # publish job already finished, so it must never plan or publish again. It is
+    # excluded here rather than marked `[skip ci]`, because that marker also
+    # suppresses the backmerge pull request's Verify run in GitHub.
+    paths-ignore:
+      - CHANGELOG.md
+      - package.json
   workflow_dispatch:
     inputs:
       mode:

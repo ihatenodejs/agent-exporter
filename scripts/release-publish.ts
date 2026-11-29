@@ -1101,14 +1101,14 @@ async function synchronizeMetadata(
         repositoryPath,
         'stage release metadata',
       );
+      // No `[skip ci]` here: GitHub also honours it on the head commit of a
+      // pull_request event, which suppresses the backmerge PR's Verify run and
+      // leaves it stuck on the required `Test & Build Gate`. The release
+      // workflow ignores pushes that only touch METADATA_PATHS instead, so the
+      // metadata push still cannot re-trigger publication.
       runChecked(
         run,
-        [
-          'git',
-          'commit',
-          '--message',
-          `chore(release): sync ${tag} metadata [skip ci]`,
-        ],
+        ['git', 'commit', '--message', `chore(release): sync ${tag} metadata`],
         repositoryPath,
         'commit release metadata',
       );
