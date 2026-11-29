@@ -35,6 +35,14 @@ bun run start
 
 > **Note:** `bun run start` executes `bun dist/agent-exporter` and **requires a prior build** (`bun run build`). If the binary has not been compiled first, the command will fail.
 
+## Agent Skills
+
+To install or update Agent Skills for this project, run:
+
+```bash
+bunx skills@latest update
+```
+
 ## Type Checking
 
 Run TypeScript type checking:

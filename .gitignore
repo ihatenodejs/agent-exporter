@@ -4,3 +4,5 @@ dist/
 
 # Agents
 .agents/
+.claude/
+plans/
