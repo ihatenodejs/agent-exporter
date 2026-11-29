@@ -182,6 +182,10 @@ jobs:
           RELEASE_CHANNEL: ${{ steps.channel.outputs.channel }}
         run: |
           set -euo pipefail
+          git fetch --no-tags origin \
+            refs/heads/release/main:refs/heads/release/main \
+            refs/heads/release/dev:refs/heads/release/dev
+          git checkout -B "$GITHUB_REF_NAME" "$GITHUB_SHA"
           PLAN_ORIGIN="$RUNNER_TEMP/plan-origin.git"
           rm -rf "$PLAN_ORIGIN"
           git clone --bare --quiet . "$PLAN_ORIGIN"
@@ -439,12 +443,19 @@ jobs:
           set -euo pipefail
           version=$(node -p "require('./release-artifacts/release-manifest.json').version")
           case "$TARGET" in
-            windows-x64) archive="agent-exporter-$TARGET.zip" ;;
-            *) archive="agent-exporter-$TARGET.tar.gz" ;;
+            windows-x64)
+              archive="agent-exporter-$TARGET.zip"
+              test -f "release-artifacts/$archive"
+              rm -rf native && mkdir -p native
+              unzip -q "release-artifacts/$archive" -d native
+              ;;
+            *)
+              archive="agent-exporter-$TARGET.tar.gz"
+              test -f "release-artifacts/$archive"
+              rm -rf native && mkdir -p native
+              tar -xzf "release-artifacts/$archive" -C native
+              ;;
           esac
-          test -f "release-artifacts/$archive"
-          rm -rf native && mkdir -p native
-          tar -xf "release-artifacts/$archive" -C native
           binary=$(find native -maxdepth 1 -type f -name 'agent-exporter*' | head -n 1)
           test -n "$binary"
           chmod +x "$binary" || true
