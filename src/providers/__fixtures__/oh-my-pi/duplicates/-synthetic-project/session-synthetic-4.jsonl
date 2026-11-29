@@ -1,0 +1,3 @@
+{"type":"session","id":"omp-synthetic-session-4"}
+{"type":"message","id":"omp-synthetic-dup-1","timestamp":"2024-03-05T13:00:00.000Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","timestamp":1709643600000,"usage":{"input":10,"output":10,"cacheRead":0,"cacheWrite":0,"totalTokens":20,"cost":{"total":0.01}}}}
+{"type":"message","id":"omp-synthetic-dup-1","timestamp":"2024-03-05T13:00:00.000Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","timestamp":1709643600000,"usage":{"input":99,"output":98,"cacheRead":0,"cacheWrite":0,"totalTokens":197,"cost":{"total":0.02}}}}

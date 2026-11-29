@@ -1,0 +1,12 @@
+{
+  "id": "msg_synthetic_defaults",
+  "role": "assistant",
+  "sessionID": "ses_synthetic-1",
+  "tokens": {
+    "input": 10,
+    "output": 5
+  },
+  "time": {
+    "created": 1709632940000
+  }
+}

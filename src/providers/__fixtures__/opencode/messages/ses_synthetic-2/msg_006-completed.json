@@ -1,0 +1,15 @@
+{
+  "id": "msg_synthetic_completed",
+  "role": "assistant",
+  "sessionID": "ses_synthetic-2",
+  "modelID": "gpt-4o",
+  "providerID": "openai",
+  "tokens": {
+    "input": 200,
+    "output": 100
+  },
+  "time": {
+    "created": 1709636400000,
+    "completed": 1709636460000
+  }
+}

@@ -1,0 +1,134 @@
+name: Open pull request
+
+# Keeps exactly one rolling `dev` -> `main` pull request open so `dev` is always
+# one review away from a release. The workflow never merges: merging stays a
+# manual decision.
+#
+# It authenticates as a GitHub App instead of `GITHUB_TOKEN`. Pull requests
+# created with `GITHUB_TOKEN` do not trigger other workflows, so `Test & Build
+# Gate` would never run on the pull request this workflow opens. When the app
+# credentials are missing the run fails loudly instead of opening an
+# unverified pull request.
+
+on:
+  push:
+    branches:
+      - dev
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: '${{ github.workflow }}-${{ github.ref }}'
+  cancel-in-progress: false
+
+jobs:
+  open-pull-request:
+    name: Open dev to main pull request
+    if: github.ref_name == 'dev'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check app credentials
+        env:
+          PR_APP_ID_VALUE: ${{ secrets.PR_APP_ID }}
+          PR_APP_PRIVATE_KEY_VALUE: ${{ secrets.PR_APP_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          missing=''
+          if [ -z "$PR_APP_ID_VALUE" ]; then
+            missing="$missing PR_APP_ID"
+          fi
+          if [ -z "$PR_APP_PRIVATE_KEY_VALUE" ]; then
+            missing="$missing PR_APP_PRIVATE_KEY"
+          fi
+          if [ -n "$missing" ]; then
+            printf '::error::Missing repository secret(s):%s. Create a GitHub App with "Pull requests: write" and "Contents: read", install it on this repository, and store its credentials as PR_APP_ID and PR_APP_PRIVATE_KEY (Settings > Secrets and variables > Actions). Pull requests opened with GITHUB_TOKEN do not trigger the verification workflow.\n' "$missing"
+            exit 1
+          fi
+
+      - name: Mint app token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.PR_APP_ID }}
+          private-key: ${{ secrets.PR_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-pull-requests: write
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Open or refresh pull request
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          readonly SOURCE_BRANCH='dev'
+          readonly TARGET_BRANCH='main'
+          readonly TITLE='chore: merge `dev` into `main`'
+          readonly MARKER='<!-- rolling-dev-to-main -->'
+          repository="$GITHUB_REPOSITORY"
+
+          body_file="$RUNNER_TEMP/pull-request-body.md"
+          cat > "$body_file" <<BODY
+          ${MARKER}
+          Rolling integration pull request: promotes \`dev\` into \`main\`.
+
+          - Verification: \`Test & Build Gate\` must pass before this merges.
+          - Merging is manual. Nothing in this workflow merges or tags.
+          - The description is regenerated on each \`dev\` push unless it was
+            edited by hand.
+          BODY
+
+          commits=$(gh api "repos/$repository/compare/$TARGET_BRANCH...$SOURCE_BRANCH" --jq '.total_commits' || true)
+          if [ -z "$commits" ]; then
+            printf '::error::Could not compare %s...%s. Check that both branches exist and the app token can read contents.\n' "$TARGET_BRANCH" "$SOURCE_BRANCH"
+            exit 1
+          fi
+          if [ "$commits" = '0' ]; then
+            printf '%s has no commits beyond %s; nothing to open.\n' "$SOURCE_BRANCH" "$TARGET_BRANCH"
+            printf '### Open pull request\n\nNo commits between `%s` and `%s`; no pull request needed.\n' "$TARGET_BRANCH" "$SOURCE_BRANCH" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          find_open_pr() {
+            gh pr list --repo "$repository" --base "$TARGET_BRANCH" --head "$SOURCE_BRANCH" --state open --json number --jq 'if length > 0 then (.[0].number | tostring) else "" end'
+          }
+
+          existing=$(find_open_pr)
+          if [ -n "$existing" ]; then
+            printf 'Pull request #%s already tracks %s -> %s.\n' "$existing" "$SOURCE_BRANCH" "$TARGET_BRANCH"
+            current=$(gh pr view "$existing" --repo "$repository" --json body --jq '.body // ""')
+            case "$current" in
+              *"$MARKER"*)
+                if [ "$current" != "$(cat "$body_file")" ]; then
+                  gh pr edit "$existing" --repo "$repository" --body-file "$body_file"
+                  printf 'Refreshed the managed summary on pull request #%s.\n' "$existing"
+                fi
+                ;;
+              *)
+                printf 'Pull request #%s has a hand-edited description; leaving it alone.\n' "$existing"
+                ;;
+            esac
+            printf '### Open pull request\n\nUpdated the rolling pull request #%s.\n' "$existing" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          if gh pr create --repo "$repository" --base "$TARGET_BRANCH" --head "$SOURCE_BRANCH" --title "$TITLE" --body-file "$body_file"; then
+            printf 'Created the rolling %s -> %s pull request.\n' "$SOURCE_BRANCH" "$TARGET_BRANCH"
+            printf '### Open pull request\n\nOpened the rolling `%s` -> `%s` pull request.\n' "$SOURCE_BRANCH" "$TARGET_BRANCH" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          # A concurrent run may have won the race; treat that as success.
+          raced=$(find_open_pr)
+          if [ -n "$raced" ]; then
+            printf 'A concurrent run already created pull request #%s.\n' "$raced"
+            exit 0
+          fi
+
+          printf '::error::Could not create the %s -> %s pull request. Confirm the app has "Pull requests: write" and that the repository allows pull requests from GitHub Apps.\n' "$SOURCE_BRANCH" "$TARGET_BRANCH"
+          exit 1

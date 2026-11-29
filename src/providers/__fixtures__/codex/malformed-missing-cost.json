@@ -1,0 +1,15 @@
+{
+  "daily": [
+    {
+      "date": "2024-03-05",
+      "inputTokens": 10,
+      "outputTokens": 5,
+      "totalTokens": 15
+    }
+  ],
+  "totals": {
+    "inputTokens": 10,
+    "outputTokens": 5,
+    "totalTokens": 15
+  }
+}

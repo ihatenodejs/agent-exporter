@@ -1,0 +1,55 @@
+#!/bin/sh
+# Managed by scripts/install-hooks.ts. Edit that script, then run
+# `bun run install-hooks` to reinstall.
+#
+# Enforces Conventional Commits for the subject line. Merge commits, reverts,
+# fixup/squash markers, and bare release tags are accepted as documented
+# exceptions.
+
+set -u
+
+if [ "${AGENT_EXPORTER_SKIP_HOOKS:-}" = "1" ] ||
+  [ "${AGENT_EXPORTER_SKIP_HOOKS:-}" = "true" ]; then
+  printf 'commit-msg: skipped (AGENT_EXPORTER_SKIP_HOOKS)\n'
+  exit 0
+fi
+
+case "${CI:-}" in
+  1 | true)
+    printf 'commit-msg: skipped (CI)\n'
+    exit 0
+    ;;
+esac
+
+message_file=${1:-}
+if [ -z "${message_file:-}" ] || [ ! -f "$message_file" ]; then
+  exit 0
+fi
+
+subject=$(awk 'length($0) > 0 && substr($0, 1, 1) != "#" { print; exit }' "$message_file")
+if [ -z "${subject:-}" ]; then
+  printf 'commit-msg: empty commit message\n' >&2
+  exit 1
+fi
+
+case "$subject" in
+  "Merge "* | "Revert "* | "fixup! "* | "squash! "* | "amend! "*)
+    exit 0
+    ;;
+esac
+
+type_pattern='^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9._/-]+\))?!?: .+'
+if printf '%s\n' "$subject" | grep -Eq "$type_pattern"; then
+  exit 0
+fi
+
+if printf '%s\n' "$subject" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+'; then
+  exit 0
+fi
+
+printf 'commit-msg: subject does not follow Conventional Commits\n' >&2
+printf 'commit-msg: got: %s\n' "$subject" >&2
+printf 'commit-msg: expected "<type>(<scope>): <summary>" with type one of\n' >&2
+printf 'commit-msg: feat, fix, docs, style, refactor, perf, test, build, ci, chore, revert\n' >&2
+printf 'commit-msg: allowed exceptions: "Merge ...", "Revert ...", "fixup! ...", "squash! ...", "amend! ...", "v<semver>"\n' >&2
+exit 1

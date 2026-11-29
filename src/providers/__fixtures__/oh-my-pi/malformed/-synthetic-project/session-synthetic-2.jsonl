@@ -1,0 +1,6 @@
+{"type":"session","id":"omp-synthetic-session-2"}
+this line is not json
+{"type":"message","id":"omp-synthetic-bad-1","timestamp":"2024-03-05T11:00:00.000Z","message":{"role":"assistant","provider":"anthropic","model":"unpriced-synthetic-model","timestamp":1709636400000,"usage":{"input":5,"output":5,"cacheRead":0,"cacheWrite":0,"totalTokens":10}}}
+{"type":"message","id":"omp-synthetic-bad-2","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","timestamp":1709636400000,"usage":{"input":5,"output":5,"cacheRead":0,"cacheWrite":0,"totalTokens":10}}}
+{"type":"message","id":"omp-synthetic-bad-3","timestamp":"2024-03-05T11:00:00.000Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","timestamp":1e999,"usage":{"input":5,"output":5,"cacheRead":0,"cacheWrite":0,"totalTokens":10}}}
+{"type":"message","id":"omp-synthetic-bad-4","timestamp":"2024-03-05T11:00:00.000Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","timestamp":1709636400000,"usage":{"input":5,"cacheRead":0,"cacheWrite":0,"totalTokens":10}}}

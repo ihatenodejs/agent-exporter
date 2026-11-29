@@ -1,0 +1,14 @@
+{
+  "id": "msg_synthetic_outside_session_dirs",
+  "role": "assistant",
+  "sessionID": "not-a-session-directory",
+  "modelID": "gpt-4o",
+  "providerID": "openai",
+  "tokens": {
+    "input": 1,
+    "output": 1
+  },
+  "time": {
+    "created": 1709636500000
+  }
+}

@@ -1,0 +1,68 @@
+version: 2
+
+# Dependency policy for automated updates. Grouped, weekly, and always aimed at
+# the integration branch (`dev`). Majors stay ungrouped so they get a deliberate
+# review; `bun run deps:check` is the read-only local equivalent and
+# `bun run deps:update` is the explicit update path.
+#
+# Intentional holds are declared in HELD_DEPENDENCIES inside scripts/deps.ts and
+# must be mirrored here as `ignore` entries:
+#
+#   ignore:
+#     - dependency-name: example-package
+#       versions: ['>=2']
+updates:
+  - package-ecosystem: npm
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+      day: monday
+      time: '07:00'
+      timezone: Etc/UTC
+    open-pull-requests-limit: 5
+    versioning-strategy: increase
+    ignore:
+      - dependency-name: typescript
+        versions:
+          - '>=7'
+    rebase-strategy: auto
+    labels:
+      - dependencies
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      npm-minor-patch:
+        applies-to: version-updates
+        patterns:
+          - '*'
+        update-types:
+          - minor
+          - patch
+      npm-security:
+        applies-to: security-updates
+        patterns:
+          - '*'
+
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+      day: monday
+      time: '07:30'
+      timezone: Etc/UTC
+    open-pull-requests-limit: 3
+    rebase-strategy: auto
+    labels:
+      - dependencies
+      - ci
+    commit-message:
+      prefix: ci
+      include: scope
+    groups:
+      github-actions:
+        applies-to: version-updates
+        patterns:
+          - '*'

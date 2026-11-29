@@ -1,0 +1,40 @@
+#!/bin/sh
+# Managed by scripts/install-hooks.ts. Edit that script, then run
+# `bun run install-hooks` to reinstall.
+#
+# Cheap pre-push hygiene: one `bun run audit` pass (format, lint, type check,
+# tests, and the non-mutating hygiene checks). The test suite runs once here
+# instead of being duplicated by separate hooks.
+
+set -u
+
+if [ "${AGENT_EXPORTER_SKIP_HOOKS:-}" = "1" ] ||
+  [ "${AGENT_EXPORTER_SKIP_HOOKS:-}" = "true" ]; then
+  printf 'pre-push: skipped (AGENT_EXPORTER_SKIP_HOOKS)\n'
+  exit 0
+fi
+
+case "${CI:-}" in
+  1 | true)
+    printf 'pre-push: skipped (CI)\n'
+    exit 0
+    ;;
+esac
+
+if [ ! -f package.json ]; then
+  printf 'pre-push: skipped (no package.json)\n'
+  exit 0
+fi
+
+if ! command -v bun >/dev/null 2>&1; then
+  printf 'pre-push: skipped (bun not found)\n'
+  exit 0
+fi
+
+printf 'pre-push: running bun run audit\n'
+if ! bun run audit; then
+  printf 'pre-push: audit failed; fix the findings before pushing\n' >&2
+  exit 1
+fi
+
+exit 0

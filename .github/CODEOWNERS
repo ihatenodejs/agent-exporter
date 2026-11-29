@@ -1,0 +1,5 @@
+/.github/workflows/** @ihatenodejs
+/.github/CODEOWNERS @ihatenodejs
+/scripts/ci-gate.ts @ihatenodejs
+/scripts/promote-release.ts @ihatenodejs
+/scripts/release-*.ts @ihatenodejs

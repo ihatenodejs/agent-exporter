@@ -22,6 +22,30 @@ bun install -g agent-exporter # bun
 npm install -g agent-exporter # npm
 ```
 
+The package ships TypeScript sources that the `#!/usr/bin/env bun` entrypoint
+runs directly, so Bun `>=1.3.14` must be on your `PATH` even when you install
+with `npm install -g`.
+
+### Option 3: Standalone binary
+
+Release archives bundle a self-contained executable, so this path needs no Bun
+runtime:
+
+| Target      | Archive                              |
+| ----------- | ------------------------------------ |
+| macOS arm64 | `agent-exporter-darwin-arm64.tar.gz` |
+| macOS x64   | `agent-exporter-darwin-x64.tar.gz`   |
+| Linux x64   | `agent-exporter-linux-x64.tar.gz`    |
+| Linux arm64 | `agent-exporter-linux-arm64.tar.gz`  |
+| Windows x64 | `agent-exporter-windows-x64.zip`     |
+
+Every Unix archive contains a single executable named `agent-exporter`; the
+Windows archive contains `agent-exporter.exe`. Linux x64 also publishes the
+historical asset name `agent-exporter` with byte-identical contents. Each
+release ships `SHA256SUMS.txt` covering the download; see the
+[installation guide](./docs/installation.md) for extraction and verification
+steps.
+
 ## Documentation
 
 For detailed information on installation, usage, and development, please see the [full documentation](./docs/index.md).

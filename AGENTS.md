@@ -12,26 +12,37 @@ After making any repository changes, agents MUST run:
 bun run check
 ```
 
+`check` is an alias for `audit`. Before opening a pull request, also run
+`bun run audit:full`.
+
 <!-- END CRITICAL VERIFICATION INSTRUCTION -->
+
+The audit contract is non-mutating. Only `bun run format` and `bun run
+lint:fix` write files; every other command below is safe to run in place.
+
+| Command                 | Purpose                                                                                                                                                      |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `bun run audit`         | format check, lint, type check, tests, workflow/Markdown/YAML/JSON validation, conflict markers, oversized files, credential patterns, `.bun-version` parity |
+| `bun run audit:full`    | `audit` plus `build` and `package:smoke` for PR-grade verification                                                                                           |
+| `bun run check`         | alias for `bun run audit`                                                                                                                                    |
+| `bun run test`          | Bun test suite                                                                                                                                               |
+| `bun run typecheck`     | `tsc --noEmit`                                                                                                                                               |
+| `bun run lint`          | ESLint with `--max-warnings=0`                                                                                                                               |
+| `bun run lint:fix`      | ESLint with `--fix` (mutating)                                                                                                                               |
+| `bun run format:check`  | Prettier check                                                                                                                                               |
+| `bun run format`        | Prettier write (mutating)                                                                                                                                    |
+| `bun run deps:check`    | read-only dependency freshness report; exits 2 when actionable updates exist                                                                                 |
+| `bun run deps:update`   | refresh dependencies and lockfile, then re-run the audit (mutating)                                                                                          |
+| `bun run install-hooks` | point `core.hooksPath` at `.githooks`                                                                                                                        |
+| `bun run build`         | compile the native binary to `dist/agent-exporter`                                                                                                           |
+| `bun run start`         | run the compiled binary (requires `bun run build` first)                                                                                                     |
+| `bun run package:smoke` | pack the CLI and install it into a throwaway consumer                                                                                                        |
 
 **Run in development:**
 
 ```bash
 bun run dev <command> [args]
 # Example: bun run dev sync --provider opencode
-```
-
-**Build executable:**
-
-```bash
-bun run build
-# Creates compiled binary at dist/agent-exporter
-```
-
-**Type checking:**
-
-```bash
-bun run typecheck
 ```
 
 **Link for local testing:**
@@ -210,6 +221,69 @@ Uses Ink (React for CLIs) for interactive stats display. Main component: `src/ui
 - All dates stored as YYYY-MM-DD strings
 - Supports periods: daily, weekly, monthly, yearly
 - Custom ranges via --start and --end flags
+
+## Repository Tooling
+
+- **Runtime pin:** `.bun-version` pins Bun `1.4.5`. `engines.bun` stays at
+  `>=1.3.14` for consumers, and `@types/bun` tracks the pin. The audit fails
+  when the pin, the engines floor, and the types drift apart.
+- **Audit contract:** `bun run audit` runs every check and never rewrites
+  files. Mutating commands stay behind explicit `format` and `lint:fix`.
+- **Hygiene checks:** workflow schema validation (no actionlint install
+  required), Markdown lint for `docs/`, `README.md`, `AGENTS.md`, and
+  `.github/AGENTS.md`, YAML/JSON parsing, merge conflict markers, files above
+  512 KiB, credential patterns, and `.bun-version` parity.
+- **Credential scanning:** findings report the file, line, and rule only; the
+  matched value is never printed. A line containing `audit:allow-secret` is
+  skipped, which is how synthetic fixtures opt out.
+- **Hooks:** `bun run install-hooks` sets `core.hooksPath` to `.githooks`, and
+  `bun install` triggers the same installer through `prepare`. The installer
+  skips when `.git` is absent (npm consumers), when `CI=true` or
+  `AGENT_EXPORTER_SKIP_HOOKS=1`, and inside a linked worktree. It refuses to
+  overwrite an existing custom hooks path unless you pass `--force`, and
+  `--strict` turns that conflict into an exit code. `pre-commit` checks staged
+  content only and never rewrites or stages files. `commit-msg` enforces
+  Conventional Commits (`Merge ...`, `Revert ...`, `fixup! ...`, `squash! ...`,
+  and a bare `v<semver>` are allowed). `pre-push` runs `bun run audit`.
+
+## Branch Workflow
+
+- `dev` is the integration branch; feature, fix, and chore work merges there.
+- `main` is the release branch; only release merges land there.
+- `release/dev` and `release/main` are short-lived release branches used for a
+  version bump; each merges back into its parent branch.
+- Release tags are cut from `main`. Never push directly to `main`, and never
+  force push a shared branch.
+
+## Tests and Synthetic Fixtures
+
+- Tests live in `src/**/__tests__/**` and run with `bun test`.
+- Fixtures live in `src/**/__fixtures__/**` and hold synthetic data only: no
+  real usage exports, no real credentials, no absolute paths outside the repo.
+- Database tests use `:memory:` or a temporary directory, never the default
+  `~/.agent-exporter.db`.
+- Provider tests must not call live harnesses or the network; stub the adapter
+  or point it at a fixture directory.
+
+## Secrets and Data Hygiene
+
+- Never commit tokens, API keys, private keys, or real usage data.
+- Providers read credentials from the environment variables documented in
+  `docs/providers.md`; do not hardcode them in sources or fixtures.
+- Synthetic credential-shaped strings in fixtures need the `audit:allow-secret`
+  marker on the same line.
+- Do not run real harness syncs, publish packages, or mutate remote state from
+  an agent session.
+
+## Pull Request Discipline
+
+- One concern per pull request, targeting `dev`.
+- Run `bun run audit:full` before opening the pull request and paste the result
+  in the description.
+- Keep commits conventional and focused; do not commit `dist/`, generated
+  artifacts, or unrelated lockfile churn.
+- Do not push to remote branches, tag releases, or publish unless the task
+  explicitly authorizes it.
 
 <!-- antislop:start -->
 

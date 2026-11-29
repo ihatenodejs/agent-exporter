@@ -1,0 +1,11 @@
+{
+  "id": "msg_synthetic_missing_time",
+  "role": "assistant",
+  "sessionID": "ses_synthetic-2",
+  "modelID": "gpt-4o",
+  "providerID": "openai",
+  "tokens": {
+    "input": 1,
+    "output": 1
+  }
+}

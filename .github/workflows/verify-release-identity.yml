@@ -1,0 +1,167 @@
+name: Verify Release Identity
+
+# Read-only inspection of the release credentials and the live remote state.
+#
+# This workflow answers one question: can the release identity do what the
+# release automation assumes it can do? It lists the app installation, the
+# optional pull request app, the live rulesets, the pinned toolchain, and the
+# public npm state. It never pushes a tag or branch, never creates a release,
+# and never publishes, so it is safe to run at any time.
+#
+# One claim stays explicitly unproven: npm OIDC trusted publishing cannot be
+# observed until the first authorized publish, because only the publish job can
+# exercise the binding.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify release identity
+    runs-on: ubuntu-latest
+    environment: release-promotion
+    steps:
+      - name: Require the default branch
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo '::error::Run Verify Release Identity from the main branch.'
+          exit 1
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.18.1'
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Create release identity token
+        id: release-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-checks: read
+
+      - name: Verify release app installation access
+        env:
+          GH_TOKEN: ${{ steps.release-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          gh api installation/repositories --paginate \
+            --jq '.repositories[].full_name' \
+            | grep -Fx "$GITHUB_REPOSITORY" >/dev/null
+          echo "- release app: installed on \`$GITHUB_REPOSITORY\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Detect pull request app credentials
+        id: pr-app
+        env:
+          PR_APP_ID: ${{ secrets.PR_APP_ID }}
+        run: |
+          set -euo pipefail
+          if [ -n "$PR_APP_ID" ]; then
+            echo 'configured=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'configured=false' >> "$GITHUB_OUTPUT"
+            echo '- pull request app: not configured' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Create pull request app token
+        id: pr-token
+        if: steps.pr-app.outputs.configured == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.PR_APP_ID }}
+          private-key: ${{ secrets.PR_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-pull-requests: write
+
+      - name: Verify pull request app installation access
+        if: steps.pr-app.outputs.configured == 'true'
+        env:
+          GH_TOKEN: ${{ steps.pr-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          gh api installation/repositories --paginate \
+            --jq '.repositories[].full_name' \
+            | grep -Fx "$GITHUB_REPOSITORY" >/dev/null
+          echo "- pull request app: installed on \`$GITHUB_REPOSITORY\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Inspect live rulesets
+        env:
+          GH_TOKEN: ${{ steps.release-token.outputs.token }}
+        run: |
+          set -uo pipefail
+          status=0
+          bun run scripts/rulesets.ts --repo "$GITHUB_REPOSITORY" || status=$?
+          case "$status" in
+            0)
+              echo '- rulesets: live settings match the desired state' >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            2)
+              echo '- rulesets: drift detected, review the log above; this run reports it without changing anything' >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            *)
+              echo '::error::the live rulesets could not be read'
+              exit 1
+              ;;
+          esac
+
+      - name: Record the pinned toolchain
+        run: |
+          set -euo pipefail
+          {
+            echo '| tool | version |'
+            echo '| --- | --- |'
+            echo "| .bun-version | $(cat .bun-version) |"
+            echo "| bun | $(bun --version) |"
+            echo "| node | $(node --version) |"
+            echo "| npm | $(npm --version) |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Record the public npm state
+        run: |
+          set -uo pipefail
+          state="$RUNNER_TEMP/npm-state.json"
+          if npm view agent-exporter versions dist-tags --json > "$state" 2>/dev/null; then
+            {
+              echo ''
+              echo 'Public npm state for `agent-exporter`:'
+              echo ''
+              echo '```json'
+              cat "$state"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo '- npm: `agent-exporter` is not published yet, or the registry could not be read' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Record the claim this run cannot prove
+        run: |
+          set -euo pipefail
+          {
+            echo ''
+            echo '### Not proven by this run'
+            echo ''
+            echo 'npm OIDC trusted publishing cannot be proven until the first authorized publish.'
+            echo 'No job here publishes, so the registry-side trusted publisher binding stays'
+            echo 'unverified until the publish job in the release workflow runs with the release'
+            echo 'identity.'
+          } >> "$GITHUB_STEP_SUMMARY"

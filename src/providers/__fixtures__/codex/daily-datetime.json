@@ -1,0 +1,34 @@
+{
+  "daily": [
+    {
+      "date": "2024-03-05T00:00:00",
+      "inputTokens": 10,
+      "cacheCreationTokens": 0,
+      "cacheReadTokens": 0,
+      "outputTokens": 5,
+      "reasoningOutputTokens": 0,
+      "totalTokens": 15,
+      "costUSD": 0.5,
+      "models": {
+        "gpt-4o": {
+          "inputTokens": 10,
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "outputTokens": 5,
+          "reasoningOutputTokens": 0,
+          "totalTokens": 15,
+          "isFallback": false
+        }
+      }
+    }
+  ],
+  "totals": {
+    "inputTokens": 10,
+    "cacheCreationTokens": 0,
+    "cacheReadTokens": 0,
+    "outputTokens": 5,
+    "reasoningOutputTokens": 0,
+    "totalTokens": 15,
+    "costUSD": 0.5
+  }
+}

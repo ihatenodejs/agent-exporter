@@ -1,0 +1,92 @@
+{
+  "openai": {
+    "daily": [
+      {
+        "date": "2024-03-05",
+        "inputTokens": 2000,
+        "outputTokens": 1000,
+        "cacheCreationTokens": 0,
+        "cacheReadTokens": 0,
+        "totalTokens": 3000,
+        "totalCost": 2,
+        "modelsUsed": [
+          "gpt-4o"
+        ],
+        "modelBreakdowns": [
+          {
+            "modelName": "gpt-4o",
+            "inputTokens": 2000,
+            "outputTokens": 1000,
+            "cacheCreationTokens": 0,
+            "cacheReadTokens": 0,
+            "cost": 2
+          }
+        ]
+      }
+    ],
+    "totals": {
+      "inputTokens": 2000,
+      "outputTokens": 1000,
+      "cacheCreationTokens": 0,
+      "cacheReadTokens": 0,
+      "totalCost": 2,
+      "totalTokens": 3000
+    }
+  },
+  "anthropic": {
+    "daily": [
+      {
+        "date": "2024-03-05",
+        "inputTokens": 1000,
+        "outputTokens": 500,
+        "cacheCreationTokens": 100,
+        "cacheReadTokens": 200,
+        "totalTokens": 1800,
+        "totalCost": 1.5,
+        "modelsUsed": [
+          "claude-sonnet-4-5"
+        ],
+        "modelBreakdowns": [
+          {
+            "modelName": "claude-sonnet-4-5",
+            "inputTokens": 1000,
+            "outputTokens": 500,
+            "cacheCreationTokens": 100,
+            "cacheReadTokens": 200,
+            "cost": 1.5
+          }
+        ]
+      },
+      {
+        "date": "2024-03-06",
+        "inputTokens": 10,
+        "outputTokens": 5,
+        "cacheCreationTokens": 0,
+        "cacheReadTokens": 0,
+        "totalTokens": 15,
+        "totalCost": 0.25,
+        "modelsUsed": [
+          "claude-sonnet-4-5"
+        ],
+        "modelBreakdowns": [
+          {
+            "modelName": "claude-sonnet-4-5",
+            "inputTokens": 10,
+            "outputTokens": 5,
+            "cacheCreationTokens": 0,
+            "cacheReadTokens": 0,
+            "cost": 0.25
+          }
+        ]
+      }
+    ],
+    "totals": {
+      "inputTokens": 1010,
+      "outputTokens": 505,
+      "cacheCreationTokens": 100,
+      "cacheReadTokens": 200,
+      "totalCost": 1.75,
+      "totalTokens": 1815
+    }
+  }
+}
