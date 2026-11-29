@@ -53,15 +53,51 @@ bun run typecheck
 
 ## Quality Hooks
 
-Install the repository's Git hooks after cloning:
+Install the repository-managed Git hooks after cloning:
 
 ```bash
-pre-commit install --install-hooks
+bun run install-hooks
 ```
 
-Pre-commit formats staged supported files, lints staged TypeScript sources,
-and checks file integrity, merge conflicts, large files, and private keys.
-Pre-push runs the complete TypeScript type check and Bun test suite.
+`bun install` runs the same installer through the `prepare` script. It sets
+`core.hooksPath` to `.githooks`, leaves an existing custom hooks path untouched
+(pass `--force` to replace it, `--strict` to fail instead of warn), and skips
+automatically when `.git` is absent, when `CI=true`, when
+`AGENT_EXPORTER_SKIP_HOOKS=1`, or inside a linked worktree.
+
+`pre-commit` checks staged content only: merge conflict markers, oversized
+files, private key material, plus Prettier and ESLint checks for staged files.
+It never rewrites files and never stages anything. `commit-msg` requires
+Conventional Commits (`Merge ...`, `Revert ...`, `fixup! ...`, `squash! ...`,
+and a bare `v<semver>` are accepted). `pre-push` runs `bun run audit`.
+
+## Audit, Formatting, and Lint
+
+`bun run audit` is the single non-mutating quality contract:
+
+- Prettier check, ESLint with `--max-warnings=0`, `tsc --noEmit`, and
+  `bun test`.
+- GitHub Actions workflow schema validation, Markdown lint for `docs/`,
+  `README.md`, `AGENTS.md`, and `.github/AGENTS.md`, plus YAML and JSON parsing
+  checks.
+- Merge conflict markers, files above 512 KiB, and private key or credential
+  patterns. Credential findings report the file, line, and rule only; the
+  matched value is never printed.
+- `.bun-version` parity against `engines.bun` and `@types/bun`.
+
+`bun run check` is an alias. `bun run audit:full` adds the native build and
+`bun run package:smoke` for PR-grade verification. Only `bun run format` and
+`bun run lint:fix` write files.
+
+## Dependency Policy
+
+`bun run deps:check` is read-only: it compares declared versions against the npm
+registry and exits with code 2 when actionable updates exist.
+`bun run deps:update` refreshes dependencies and the lockfile, then re-runs the
+audit; pass `--latest`, `--only`, or `--dry-run` to control it.
+
+Intentional holds live in `HELD_DEPENDENCIES` in `scripts/deps.ts` and are
+mirrored as `ignore` entries in `.github/dependabot.yml`.
 
 ## Local Testing
 

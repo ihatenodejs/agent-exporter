@@ -1,0 +1,91 @@
+#!/bin/sh
+# Managed by scripts/install-hooks.ts. Edit that script, then run
+# `bun run install-hooks` to reinstall.
+#
+# Non-mutating pre-commit checks: staged hygiene plus format and lint checks
+# for the staged files. Nothing is rewritten and nothing is auto-added, so a
+# partially staged file keeps exactly the content you staged.
+
+set -u
+
+fail() {
+  printf 'pre-commit: %s\n' "$1" >&2
+  exit 1
+}
+
+if [ "${AGENT_EXPORTER_SKIP_HOOKS:-}" = "1" ] ||
+  [ "${AGENT_EXPORTER_SKIP_HOOKS:-}" = "true" ]; then
+  printf 'pre-commit: skipped (AGENT_EXPORTER_SKIP_HOOKS)\n'
+  exit 0
+fi
+
+case "${CI:-}" in
+  1 | true)
+    printf 'pre-commit: skipped (CI)\n'
+    exit 0
+    ;;
+esac
+
+root=$(git rev-parse --show-toplevel 2>/dev/null || true)
+if [ -z "${root:-}" ]; then
+  exit 0
+fi
+cd "$root" || exit 0
+
+staged=$(git diff --cached --name-only --diff-filter=ACMR 2>/dev/null || true)
+if [ -z "$staged" ]; then
+  exit 0
+fi
+
+size_limit=524288
+prettier_targets=''
+eslint_targets=''
+
+while IFS= read -r file; do
+  [ -n "$file" ] || continue
+  [ -f "$file" ] || continue
+
+  size=$(git cat-file -s ":$file" 2>/dev/null || printf '0')
+  if [ "${size:-0}" -gt "$size_limit" ]; then
+    fail "staged file too large (${size} bytes): $file"
+  fi
+
+  if git show ":$file" 2>/dev/null | grep -qE '^(<{7}|>{7}|\|{7})( |$)'; then
+    fail "unresolved merge conflict marker in $file"
+  fi
+
+  if git show ":$file" 2>/dev/null | grep -qE 'PRIVATE KEY-----'; then
+    fail "possible private key material in $file"
+  fi
+
+  case "$file" in
+    *.ts | *.tsx | *.js | *.jsx | *.mjs | *.cjs | *.json | *.yml | *.yaml | *.md)
+      prettier_targets="$prettier_targets $file"
+      ;;
+  esac
+  case "$file" in
+    *.ts | *.tsx | *.js | *.jsx | *.mjs | *.cjs)
+      eslint_targets="$eslint_targets $file"
+      ;;
+  esac
+done <<EOF
+$staged
+EOF
+
+if [ ! -f package.json ] || ! command -v bun >/dev/null 2>&1; then
+  exit 0
+fi
+
+# The target lists are intentionally unquoted so the shell splits them into
+# arguments; repository paths never contain whitespace.
+if [ -n "$prettier_targets" ]; then
+  bun x prettier --check $prettier_targets ||
+    fail "formatting issues in staged files (run: bun run format)"
+fi
+
+if [ -n "$eslint_targets" ]; then
+  bun x eslint --max-warnings=0 $eslint_targets ||
+    fail "lint issues in staged files (run: bun run lint:fix)"
+fi
+
+exit 0

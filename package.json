@@ -26,9 +26,15 @@
     "lint:fix": "eslint . --fix",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
+    "audit": "bun run scripts/audit.ts",
+    "audit:full": "bun run scripts/audit.ts --full",
+    "check": "bun run audit",
+    "deps:check": "bun run scripts/deps.ts check",
+    "deps:update": "bun run scripts/deps.ts update",
+    "install-hooks": "bun run scripts/install-hooks.ts",
     "typecheck": "tsc --noEmit",
-    "check": "pre-commit run --all-files && bun run typecheck && bun run test",
-    "package:smoke": "bun run scripts/package-smoke.ts"
+    "package:smoke": "bun run scripts/package-smoke.ts",
+    "prepare": "bun run scripts/install-hooks.ts --quiet"
   },
   "keywords": [
     "ai",
