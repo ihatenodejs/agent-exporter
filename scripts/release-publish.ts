@@ -661,6 +661,50 @@ function ensureReleaseTag(context: PublishContext): PhaseOutcome {
   return {actions: [`tag:created ${tag}@${sourceSha}`], mutations: 1};
 }
 
+function ensureReleaseChannelNote(context: PublishContext): PhaseOutcome {
+  const {channel, repositoryPath, remote, run, sourceSha, tag} = context;
+  const noteRef = `refs/notes/semantic-release-${tag}`;
+  const existing = runChecked(
+    run,
+    ['git', 'ls-remote', '--', remote, noteRef],
+    repositoryPath,
+    `read channel note ${tag} from ${remote}`,
+  );
+  if (existing.stdout.trim().length > 0) {
+    return {actions: [`note:verified ${tag}`], mutations: 0};
+  }
+
+  const releaseChannel =
+    channel === 'stable' ? RELEASE_STABLE_CHANNEL : RELEASE_DEV_CHANNEL;
+  runChecked(
+    run,
+    [
+      'git',
+      '-c',
+      `user.name=${BOT_NAME}`,
+      '-c',
+      `user.email=${BOT_EMAIL}`,
+      'notes',
+      '--ref',
+      `semantic-release-${tag}`,
+      'add',
+      '-f',
+      '-m',
+      JSON.stringify({channels: [releaseChannel]}),
+      sourceSha,
+    ],
+    repositoryPath,
+    `record channel note for ${tag}`,
+  );
+  runChecked(
+    run,
+    ['git', 'push', remote, noteRef],
+    repositoryPath,
+    `push channel note for ${tag}`,
+  );
+  return {actions: [`note:recorded ${tag}`], mutations: 1};
+}
+
 async function prepareDraftRelease(
   context: PublishContext,
 ): Promise<DraftOutcome> {
@@ -1304,6 +1348,7 @@ export async function publishOrRecoverRelease(
   };
 
   apply(ensureReleaseTag(context));
+  apply(ensureReleaseChannelNote(context));
   const draft = await prepareDraftRelease(context);
   apply(draft);
   const npm = await publishToNpm(context);
