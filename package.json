@@ -1,6 +1,6 @@
 {
   "name": "agent-exporter",
-  "version": "1.0.4",
+  "version": "1.1.0",
   "description": "Export usage statistics from various harnesses",
   "type": "module",
   "bin": {

@@ -1,7 +1,9 @@
 import {homedir} from 'os';
 import {join} from 'path';
 
+import {Database} from 'bun:sqlite';
 import dayjs from 'dayjs';
+import {z} from 'zod';
 
 import {normalizeAndLogError} from '../core/error-utils';
 import {
@@ -17,28 +19,186 @@ import {
   type MessagesProviderAdapter,
 } from '../core/types';
 
+const OpenCodeDbMessageDataSchema = z.object({
+  model: z
+    .object({
+      id: z.string(),
+      providerID: z.string().optional(),
+    })
+    .optional(),
+  modelID: z.string().optional(),
+  providerID: z.string().optional(),
+  tokens: z
+    .object({
+      input: z.number(),
+      output: z.number(),
+      reasoning: z.number().optional(),
+      cache: z
+        .object({
+          write: z.number(),
+          read: z.number(),
+        })
+        .optional(),
+    })
+    .optional(),
+  cost: z.number().optional(),
+  time: z
+    .object({
+      created: z.number().optional(),
+      completed: z.number().optional(),
+    })
+    .optional(),
+});
+
+interface OpenCodeDbMessageRow {
+  id: string;
+  session_id: string;
+  type: string;
+  time_created: number;
+  data: string;
+}
+
 export class OpenCodeAdapter implements MessagesProviderAdapter {
   name = 'opencode' as const;
   dataType = 'messages' as const;
-  private readonly messagesPath: string;
+  private readonly sourcePath?: string;
 
-  constructor(messagesPath?: string) {
-    this.messagesPath =
-      messagesPath ?? join(homedir(), '.local/share/opencode/storage/message');
+  constructor(sourcePath?: string) {
+    this.sourcePath = sourcePath;
   }
 
   async fetchMessages(): Promise<UnifiedMessage[]> {
+    const defaultDbPath = join(homedir(), '.local/share/opencode/opencode.db');
+    const defaultMessagesPath = join(
+      homedir(),
+      '.local/share/opencode/storage/message',
+    );
+
+    if (this.sourcePath !== undefined) {
+      if (!pathExists(this.sourcePath)) {
+        return [];
+      }
+      if (this.sourcePath.endsWith('.db')) {
+        return this.fetchMessagesFromDatabase(this.sourcePath);
+      }
+      return this.fetchMessagesFromJsonDirectory(this.sourcePath);
+    }
+
+    if (pathExists(defaultDbPath)) {
+      return this.fetchMessagesFromDatabase(defaultDbPath);
+    }
+    if (pathExists(defaultMessagesPath)) {
+      return this.fetchMessagesFromJsonDirectory(defaultMessagesPath);
+    }
+    return [];
+  }
+
+  private fetchMessagesFromDatabase(dbPath: string): UnifiedMessage[] {
+    const unifiedMessages: UnifiedMessage[] = [];
+    let db: Database | undefined;
+
+    try {
+      db = new Database(dbPath, {readonly: true});
+      const tableExists = db
+        .prepare(
+          "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_message'",
+        )
+        .get();
+      if (!tableExists) {
+        return unifiedMessages;
+      }
+
+      const rows = db
+        .prepare(
+          "SELECT id, session_id, type, time_created, data FROM session_message WHERE type = 'assistant'",
+        )
+        .all() as OpenCodeDbMessageRow[];
+
+      for (const row of rows) {
+        let rawData: unknown;
+        try {
+          rawData = JSON.parse(row.data);
+        } catch (error) {
+          console.warn(`Failed to parse OpenCode message ${row.id}:`, error);
+          continue;
+        }
+
+        const parsed = OpenCodeDbMessageDataSchema.safeParse(rawData);
+        if (!parsed.success || !parsed.data.tokens) {
+          continue;
+        }
+
+        const data = parsed.data;
+        const tokens = data.tokens;
+        if (!tokens) {
+          continue;
+        }
+
+        const inputTokens = tokens.input;
+        const outputTokens = tokens.output;
+        const reasoningTokens = tokens.reasoning ?? 0;
+        const cacheCreationTokens = tokens.cache?.write ?? 0;
+        const cacheReadTokens = tokens.cache?.read ?? 0;
+
+        const provider =
+          data.model?.providerID ?? data.providerID ?? 'opencode';
+        const model = data.model?.id ?? data.modelID ?? 'unknown';
+        const providedCost = data.cost;
+        const cost =
+          providedCost !== undefined && providedCost !== 0
+            ? providedCost
+            : calculateCost(
+                model,
+                inputTokens,
+                outputTokens,
+                cacheCreationTokens,
+                cacheReadTokens,
+                provider,
+              );
+
+        const timestamp =
+          data.time?.completed ?? data.time?.created ?? row.time_created;
+        const date = dayjs(timestamp).format('YYYY-MM-DD');
+
+        unifiedMessages.push({
+          id: row.id,
+          sessionId: row.session_id,
+          harness: this.name,
+          provider,
+          model,
+          inputTokens,
+          outputTokens,
+          reasoningTokens,
+          cacheCreationTokens,
+          cacheReadTokens,
+          cost,
+          timestamp,
+          date,
+        });
+      }
+    } catch (error: unknown) {
+      throw normalizeAndLogError(`to read OpenCode database ${dbPath}`, error);
+    } finally {
+      db?.close();
+    }
+
+    return unifiedMessages;
+  }
+
+  private async fetchMessagesFromJsonDirectory(
+    messagesPath: string,
+  ): Promise<UnifiedMessage[]> {
     const unifiedMessages: UnifiedMessage[] = [];
 
     try {
-      if (!pathExists(this.messagesPath)) {
+      if (!pathExists(messagesPath)) {
         return unifiedMessages;
       }
-      const allDirs = getDirectories(this.messagesPath);
+      const allDirs = getDirectories(messagesPath);
       const sessionDirs = allDirs.filter((name) => name.startsWith('ses_'));
 
       for (const sessionDir of sessionDirs) {
-        const sessionPath = join(this.messagesPath, sessionDir);
+        const sessionPath = join(messagesPath, sessionDir);
 
         try {
           const messageFiles = getFiles(sessionPath, {
@@ -69,16 +229,19 @@ export class OpenCodeAdapter implements MessagesProviderAdapter {
               const cacheCreationTokens = message.tokens.cache?.write ?? 0;
               const cacheReadTokens = message.tokens.cache?.read ?? 0;
 
+              const provider = message.providerID ?? 'opencode';
               const model = message.modelID ?? 'unknown';
               const cost =
-                message.cost ??
-                calculateCost(
-                  model,
-                  inputTokens,
-                  outputTokens,
-                  cacheCreationTokens,
-                  cacheReadTokens,
-                );
+                message.cost !== undefined && message.cost !== 0
+                  ? message.cost
+                  : calculateCost(
+                      model,
+                      inputTokens,
+                      outputTokens,
+                      cacheCreationTokens,
+                      cacheReadTokens,
+                      provider,
+                    );
 
               const timestamp = message.time.completed ?? message.time.created;
               const date = dayjs(timestamp).format('YYYY-MM-DD');
@@ -86,7 +249,8 @@ export class OpenCodeAdapter implements MessagesProviderAdapter {
               unifiedMessages.push({
                 id: message.id,
                 sessionId: message.sessionID,
-                provider: message.providerID ?? 'opencode',
+                harness: this.name,
+                provider,
                 model,
                 inputTokens,
                 outputTokens,
@@ -113,7 +277,7 @@ export class OpenCodeAdapter implements MessagesProviderAdapter {
       }
     } catch (error: unknown) {
       throw normalizeAndLogError(
-        `to read messages path ${this.messagesPath}`,
+        `to read messages path ${messagesPath}`,
         error,
       );
     }

@@ -227,7 +227,7 @@ describe('v1.0.4 database compatibility', () => {
     ).toHaveLength(5);
     expect(
       firstInventory.filter((entry) => entry.startsWith('index:')),
-    ).toHaveLength(4);
+    ).toHaveLength(5);
   });
 
   it('creates the full schema on a fresh path and stays idempotent', () => {

@@ -2,9 +2,11 @@ import {mkdtempSync, mkdirSync, rmSync, writeFileSync} from 'fs';
 import {tmpdir} from 'os';
 import {join} from 'path';
 
+import {Database} from 'bun:sqlite';
 import {describe, expect, it, vi} from 'bun:test';
 import dayjs from 'dayjs';
 
+import {clearPricingCache, hydratePricingCache} from '../../core/pricing';
 import {OpenCodeAdapter} from '../opencode';
 
 const createOpencodeSession = (root: string): void => {
@@ -110,6 +112,7 @@ describe('OpenCodeAdapter', () => {
       expect(message).toMatchObject({
         id: 'msg_assistant',
         sessionId: 'ses_001',
+        harness: 'opencode',
         provider: 'anthropic',
         model: 'claude-3-sonnet',
         inputTokens: 50,
@@ -122,6 +125,100 @@ describe('OpenCodeAdapter', () => {
       });
       expect(message.timestamp).toBe(timestamp);
     } finally {
+      rmSync(tmpRoot, {recursive: true, force: true});
+    }
+  });
+
+  it('reads assistant messages and providerID from modern opencode.db SQLite storage', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'opencode-db-'));
+    const dbPath = join(tmpRoot, 'opencode.db');
+    hydratePricingCache([
+      {
+        model: 'deepseek-v4.1-flash',
+        providerName: 'opencode-go',
+        inputPer1M: 1,
+        outputPer1M: 2,
+        cacheWritePer1M: 0,
+        cacheReadPer1M: 0.1,
+        updatedAt: Date.now(),
+      },
+    ]);
+
+    try {
+      const db = new Database(dbPath);
+      try {
+        db.run(`
+          CREATE TABLE session_message (
+            id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            type TEXT NOT NULL,
+            seq INTEGER NOT NULL,
+            time_created INTEGER NOT NULL,
+            time_updated INTEGER NOT NULL,
+            data TEXT NOT NULL
+          )
+        `);
+        const insert = db.prepare(
+          'INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        );
+        insert.run(
+          'msg_db_1',
+          'ses_db_1',
+          'assistant',
+          1,
+          1_795_840_337_795,
+          1_795_840_340_779,
+          JSON.stringify({
+            model: {
+              id: 'deepseek-v4.1-flash',
+              providerID: 'opencode-go',
+              variant: 'high',
+            },
+            tokens: {
+              input: 500_000,
+              output: 250_000,
+              reasoning: 100,
+              cache: {write: 0, read: 1_000_000},
+            },
+            cost: 0,
+            time: {
+              created: 1_795_840_337_795,
+              completed: 1_795_840_340_779,
+            },
+          }),
+        );
+        insert.run(
+          'msg_db_user',
+          'ses_db_1',
+          'user',
+          2,
+          1_795_840_330_000,
+          1_795_840_330_000,
+          JSON.stringify({content: 'hello'}),
+        );
+      } finally {
+        db.close();
+      }
+
+      const messages = await new OpenCodeAdapter(dbPath).fetchMessages();
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toEqual({
+        id: 'msg_db_1',
+        sessionId: 'ses_db_1',
+        harness: 'opencode',
+        provider: 'opencode-go',
+        model: 'deepseek-v4.1-flash',
+        inputTokens: 500_000,
+        outputTokens: 250_000,
+        reasoningTokens: 100,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 1_000_000,
+        cost: 1.1,
+        timestamp: 1_795_840_340_779,
+        date: dayjs(1_795_840_340_779).format('YYYY-MM-DD'),
+      });
+    } finally {
+      clearPricingCache();
       rmSync(tmpRoot, {recursive: true, force: true});
     }
   });

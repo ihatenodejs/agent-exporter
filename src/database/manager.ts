@@ -7,6 +7,7 @@ import {type UnifiedMessage, type DailyUsage} from '../core/types';
 interface MessageRow {
   id: string;
   session_id: string;
+  harness: string | null;
   provider: string;
   model: string;
   input_tokens: number;
@@ -56,15 +57,16 @@ export class DatabaseManager {
   insertMessage(message: UnifiedMessage): void {
     const stmt = this.db.prepare(`
       INSERT OR REPLACE INTO messages (
-        id, session_id, provider, model, input_tokens, output_tokens,
+        id, session_id, harness, provider, model, input_tokens, output_tokens,
         reasoning_tokens, cache_creation_tokens, cache_read_tokens,
         cost, timestamp, date
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     stmt.run(
       message.id,
       message.sessionId,
+      message.harness ?? null,
       message.provider,
       message.model,
       message.inputTokens,
@@ -151,6 +153,7 @@ export class DatabaseManager {
     return rows.map((row) => ({
       id: row.id,
       sessionId: row.session_id,
+      ...(row.harness ? {harness: row.harness} : {}),
       provider: row.provider,
       model: row.model,
       inputTokens: row.input_tokens,
