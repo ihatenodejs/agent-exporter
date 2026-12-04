@@ -7,6 +7,7 @@ export function initializeDatabase(dbPath: string): Database {
     CREATE TABLE IF NOT EXISTS messages (
       id TEXT PRIMARY KEY,
       session_id TEXT NOT NULL,
+      harness TEXT,
       provider TEXT NOT NULL,
       model TEXT NOT NULL,
       input_tokens INTEGER NOT NULL,
@@ -52,6 +53,16 @@ export function initializeDatabase(dbPath: string): Database {
       last_sync_timestamp INTEGER NOT NULL
     );
   `);
+
+  const messageColumns = db.prepare('PRAGMA table_info(messages)').all() as {
+    name: string;
+  }[];
+  if (!messageColumns.some((column) => column.name === 'harness')) {
+    db.run('ALTER TABLE messages ADD COLUMN harness TEXT');
+  }
+  db.run(
+    'CREATE INDEX IF NOT EXISTS idx_messages_harness ON messages(harness)',
+  );
 
   return db;
 }

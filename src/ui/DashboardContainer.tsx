@@ -1,8 +1,9 @@
-import {Text} from 'ink';
+import {Box, Text} from 'ink';
 import {useState, useEffect, useCallback, useRef} from 'react';
 import React from 'react';
 
 import {Dashboard} from './Dashboard';
+import {useTerminalSize} from './use-terminal-size';
 
 import type {TimePeriod} from '../core/date-utils';
 import type {UsageSummary} from '../core/statistics';
@@ -25,6 +26,7 @@ interface DashboardContainerProps {
   readonly onPeriodChange?: (period: TimePeriod) => void;
   readonly onPeriodNavigate?: (direction: 'previous' | 'next') => void;
   readonly currentPeriod?: TimePeriod;
+  readonly onClearScreen?: () => void;
   readonly onExit: () => void;
 }
 
@@ -35,6 +37,7 @@ export const DashboardContainer = ({
   onPeriodChange,
   onPeriodNavigate,
   currentPeriod = 'monthly',
+  onClearScreen,
   onExit,
 }: DashboardContainerProps): ReactElement => {
   const [data, setData] = useState<{
@@ -51,6 +54,7 @@ export const DashboardContainer = ({
     useState(currentPeriod);
   const [isLoading, setIsLoading] = useState(true);
   const hasInitialized = useRef(false);
+  const {columns, rows} = useTerminalSize(60, onClearScreen);
 
   const handleRefresh = useCallback(
     async (isManualRefresh = false, refreshIntervalSeconds = 30) => {
@@ -117,7 +121,23 @@ export const DashboardContainer = ({
   }, [handleRefresh]);
 
   if (!data) {
-    return React.createElement(Text, {}, 'Loading...');
+    return (
+      <Box
+        flexDirection="column"
+        width={columns > 0 ? columns : 80}
+        height={rows > 0 ? rows : 24}
+        paddingX={1}
+        paddingY={1}
+      >
+        <Text
+          color="cyanBright"
+          bold
+        >
+          Agent Exporter
+        </Text>
+        <Text color="gray">Loading usage data...</Text>
+      </Box>
+    );
   }
 
   return React.createElement(Dashboard, {
@@ -130,6 +150,7 @@ export const DashboardContainer = ({
     currentPeriod: internalCurrentPeriod,
     canNavigatePrevious: data.canNavigatePrevious,
     canNavigateNext: data.canNavigateNext,
+    onClearScreen,
     onExit,
     lastUpdated: data.lastUpdated,
     isSyncing: data.isSyncing,
