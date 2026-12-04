@@ -1,4 +1,5 @@
 import {Box, Text} from 'ink';
+import {memo, useMemo} from 'react';
 
 import type {ReactElement} from 'react';
 
@@ -18,10 +19,10 @@ const stripAnsi = (value: string): string =>
 const formatValue = (value: string | number): string =>
   typeof value === 'string' ? value : value.toString();
 
-export function Table<T extends TableRow>({
+function TableComponent<T extends TableRow>({
   data,
 }: TableProps<T>): ReactElement | null {
-  const preparedTable = (() => {
+  const preparedTable = useMemo(() => {
     if (data.length === 0) {
       return null;
     }
@@ -31,12 +32,12 @@ export function Table<T extends TableRow>({
 
     for (const column of columns) {
       const columnKey = column as string;
-      let maxWidth = columnKey.length;
+      let maxWidth = Bun.stringWidth(columnKey);
 
       for (const row of data) {
         const formattedValue = formatValue(row[column]);
         const cleanValue = stripAnsi(formattedValue);
-        maxWidth = Math.max(maxWidth, cleanValue.length);
+        maxWidth = Math.max(maxWidth, Bun.stringWidth(cleanValue));
       }
 
       columnWidths.set(column, maxWidth);
@@ -64,7 +65,7 @@ export function Table<T extends TableRow>({
           const width = columnWidths.get(column) ?? 0;
           const formattedValue = formatValue(row[column]);
           const cleanValue = stripAnsi(formattedValue);
-          const padding = width - cleanValue.length;
+          const padding = width - Bun.stringWidth(cleanValue);
           return formattedValue + ' '.repeat(Math.max(0, padding));
         })
         .join('  '),
@@ -75,7 +76,7 @@ export function Table<T extends TableRow>({
       separator,
       dataRows,
     };
-  })();
+  }, [data]);
 
   if (!preparedTable) {
     return null;
@@ -98,3 +99,5 @@ export function Table<T extends TableRow>({
     </Box>
   );
 }
+
+export const Table = memo(TableComponent) as typeof TableComponent;

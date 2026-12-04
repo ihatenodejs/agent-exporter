@@ -1,6 +1,6 @@
 import chalk from 'chalk';
-import {Box, Text, useApp, useInput, useWindowSize} from 'ink';
-import {useState, useEffect, useCallback, useMemo, useRef} from 'react';
+import {Box, Text, useApp, useInput} from 'ink';
+import {memo, useState, useEffect, useCallback, useMemo, useRef} from 'react';
 
 import {getModelDisplayName} from '../core/database/model-labels';
 import {
@@ -11,13 +11,14 @@ import {
 } from './formatters';
 import {PieChart} from './PieChart';
 import {Table, type TableRow} from './Table';
+import {useTerminalSize} from './use-terminal-size';
 
 import type {TimePeriod} from '../core/date-utils';
 import type {UsageSummary} from '../core/statistics';
 import type {PieChartSlice} from './PieChart';
 import type {ReactElement} from 'react';
 
-type LayoutKey = '3x1' | '2x2' | '1x3';
+type LayoutKey = '4x1' | '2x2' | '1x3' | 'compact';
 
 interface LayoutOption {
   key: LayoutKey;
@@ -28,26 +29,194 @@ interface LayoutOption {
 
 const LAYOUT_OPTIONS: LayoutOption[] = [
   {
-    key: '3x1',
-    minWidth: 171,
-    minHeight: 50,
-    label: '3x1 (wide)',
+    key: '4x1',
+    minWidth: 148,
+    minHeight: 28,
+    label: '4x1 (wide)',
   },
   {
     key: '2x2',
-    minWidth: 119,
-    minHeight: 42,
+    minWidth: 100,
+    minHeight: 26,
     label: '2x2 (balanced)',
   },
   {
     key: '1x3',
     minWidth: 72,
-    minHeight: 62,
+    minHeight: 22,
     label: '1x3 (tall)',
+  },
+  {
+    key: 'compact',
+    minWidth: 50,
+    minHeight: 16,
+    label: 'compact',
   },
 ];
 
 const DEFAULT_LAYOUT = LAYOUT_OPTIONS[1];
+
+const capChartSlices = (
+  slices: readonly PieChartSlice[],
+  maxSlices: number,
+): PieChartSlice[] => {
+  const positive = slices.filter(
+    (slice) => Number.isFinite(slice.value) && slice.value > 0,
+  );
+  if (positive.length <= maxSlices || maxSlices < 2) {
+    return positive;
+  }
+
+  const sorted = [...positive].sort((a, b) => b.value - a.value);
+  const kept = sorted.slice(0, maxSlices - 1);
+  const rest = sorted.slice(maxSlices - 1);
+  const restValue = rest.reduce((sum, slice) => sum + slice.value, 0);
+
+  return [
+    ...kept,
+    {
+      id: 'other',
+      label: `Other (${rest.length})`,
+      value: restValue,
+    },
+  ];
+};
+
+interface HeaderCardProps {
+  readonly rangeDescription: string;
+  readonly currentPeriod: TimePeriod;
+  readonly lastUpdated: Date;
+  readonly isSyncing: boolean;
+  readonly isLoading: boolean;
+  readonly autoRefresh: boolean;
+  readonly refreshInterval: number;
+  readonly isActive: boolean;
+  readonly compact: boolean;
+  readonly onAutoRefresh: () => void;
+}
+
+const HeaderCard = memo(function HeaderCard({
+  rangeDescription,
+  currentPeriod,
+  lastUpdated,
+  isSyncing,
+  isLoading,
+  autoRefresh,
+  refreshInterval,
+  isActive,
+  compact,
+  onAutoRefresh,
+}: HeaderCardProps): ReactElement {
+  const [timeUntilRefresh, setTimeUntilRefresh] = useState(refreshInterval);
+  const timeUntilRefreshRef = useRef(refreshInterval);
+
+  useEffect(() => {
+    timeUntilRefreshRef.current = refreshInterval;
+    setTimeUntilRefresh(refreshInterval);
+  }, [lastUpdated, refreshInterval]);
+
+  useEffect(() => {
+    if (!autoRefresh || !isActive) {
+      return;
+    }
+
+    const timer = setInterval(() => {
+      const shouldRefresh = timeUntilRefreshRef.current <= 1;
+      const nextTimeUntilRefresh = shouldRefresh
+        ? refreshInterval
+        : timeUntilRefreshRef.current - 1;
+      timeUntilRefreshRef.current = nextTimeUntilRefresh;
+      setTimeUntilRefresh(nextTimeUntilRefresh);
+
+      if (shouldRefresh) {
+        onAutoRefresh();
+      }
+    }, 1000);
+
+    return () => clearInterval(timer);
+  }, [autoRefresh, isActive, refreshInterval, onAutoRefresh]);
+
+  const periodLabel =
+    currentPeriod.charAt(0).toUpperCase() + currentPeriod.slice(1);
+
+  if (compact) {
+    return (
+      <Box
+        flexDirection="row"
+        justifyContent="space-between"
+        marginBottom={1}
+      >
+        <Text wrap="truncate-end">
+          <Text
+            color="cyanBright"
+            bold
+          >
+            Agent Exporter
+          </Text>{' '}
+          <Text color="magentaBright">{rangeDescription}</Text>{' '}
+          <Text color="gray">({periodLabel})</Text>
+        </Text>
+        <Text
+          color="gray"
+          wrap="truncate-end"
+        >
+          {lastUpdated.toLocaleTimeString()}
+          {isSyncing && ' • Syncing'}
+          {isLoading && ' • Loading'} •{' '}
+          {autoRefresh ? `${timeUntilRefresh}s` : 'paused'}
+        </Text>
+      </Box>
+    );
+  }
+
+  return (
+    <Box
+      flexDirection="column"
+      borderStyle="round"
+      borderColor="cyan"
+      paddingX={1}
+      paddingY={0}
+    >
+      <Box
+        flexDirection="row"
+        justifyContent="space-between"
+        marginBottom={1}
+      >
+        <Text
+          color="cyanBright"
+          bold
+        >
+          Agent Exporter
+        </Text>
+        <Text color="gray">
+          Updated {lastUpdated.toLocaleTimeString()}
+          {isSyncing && ' • Syncing...'}
+          {isLoading && ' • Loading...'}
+        </Text>
+      </Box>
+      <Box
+        flexDirection="row"
+        justifyContent="space-between"
+        marginBottom={1}
+      >
+        <Text color="magentaBright">{rangeDescription}</Text>
+        <Text color="gray">Period: {chalk.bold(periodLabel)}</Text>
+      </Box>
+      <Box
+        flexDirection="row"
+        justifyContent="space-between"
+      >
+        <Text color="gray">
+          Auto-refresh: {autoRefresh ? chalk.green('ON') : chalk.red('OFF')} (
+          {refreshInterval}s)
+        </Text>
+        <Text color="gray">
+          Next refresh: {autoRefresh ? `${timeUntilRefresh}s` : 'paused'}
+        </Text>
+      </Box>
+    </Box>
+  );
+});
 
 interface MiniStatsRow extends TableRow {
   Metric: string;
@@ -80,6 +249,7 @@ interface DashboardProps {
   readonly canNavigatePrevious?: boolean;
   readonly canNavigateNext?: boolean;
   readonly currentPeriod?: TimePeriod;
+  readonly onClearScreen?: () => void;
   readonly onExit: () => void;
   readonly lastUpdated: Date;
   readonly isSyncing?: boolean;
@@ -97,6 +267,7 @@ export const Dashboard = ({
   canNavigatePrevious = false,
   canNavigateNext = false,
   currentPeriod = 'monthly',
+  onClearScreen,
   onExit,
   lastUpdated,
   isSyncing = false,
@@ -106,10 +277,9 @@ export const Dashboard = ({
   const {exit} = useApp();
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [refreshInterval, setRefreshInterval] = useState(30); // seconds
-  const [timeUntilRefresh, setTimeUntilRefresh] = useState(refreshInterval);
-  const timeUntilRefreshRef = useRef(timeUntilRefresh);
   const [showHelp, setShowHelp] = useState(false);
-  const {columns, rows} = useWindowSize();
+  const [, setRedrawNonce] = useState(0);
+  const {columns, rows} = useTerminalSize(60, onClearScreen);
   const terminalWidth = columns > 0 ? columns : DEFAULT_LAYOUT.minWidth;
   const terminalHeight = rows > 0 ? rows : DEFAULT_LAYOUT.minHeight;
 
@@ -128,23 +298,25 @@ export const Dashboard = ({
   }, [terminalHeight, terminalWidth]);
   const activeLayoutInfo = layoutStates.find((layout) => layout.fits);
   const hasActiveLayout = Boolean(activeLayoutInfo);
-  const isWideLayout = activeLayoutInfo?.key === '3x1';
+  const isWideLayout = activeLayoutInfo?.key === '4x1';
   const isGridLayout = activeLayoutInfo?.key === '2x2';
+  const isCompactLayout = activeLayoutInfo?.key === 'compact';
+  const isCompactChrome = isCompactLayout || terminalHeight < 26;
 
   const updateRefreshInterval = useCallback((newInterval: number) => {
     setRefreshInterval(newInterval);
-    timeUntilRefreshRef.current = newInterval;
-    setTimeUntilRefresh(newInterval);
   }, []);
 
   const handleRefresh = useCallback(
     (isManualRefresh = false) => {
       onRefresh(isManualRefresh, refreshInterval);
-      timeUntilRefreshRef.current = refreshInterval;
-      setTimeUntilRefresh(refreshInterval);
     },
     [onRefresh, refreshInterval],
   );
+
+  const handleAutoRefresh = useCallback(() => {
+    handleRefresh(false);
+  }, [handleRefresh]);
 
   const handlePeriodToggle = useCallback(() => {
     if (!onPeriodChange) return;
@@ -178,6 +350,12 @@ export const Dashboard = ({
       return;
     }
 
+    if (key.ctrl && input === 'l') {
+      onClearScreen?.();
+      setRedrawNonce((prev) => prev + 1);
+      return;
+    }
+
     if (showHelp) {
       if (input === '?' || key.escape || key.return) {
         setShowHelp(false);
@@ -206,27 +384,6 @@ export const Dashboard = ({
     }
   });
 
-  useEffect(() => {
-    if (!autoRefresh || !hasActiveLayout) {
-      return;
-    }
-
-    const timer = setInterval(() => {
-      const shouldRefresh = timeUntilRefreshRef.current <= 1;
-      const nextTimeUntilRefresh = shouldRefresh
-        ? refreshInterval
-        : timeUntilRefreshRef.current - 1;
-      timeUntilRefreshRef.current = nextTimeUntilRefresh;
-      setTimeUntilRefresh(nextTimeUntilRefresh);
-
-      if (shouldRefresh) {
-        handleRefresh();
-      }
-    }, 1000);
-
-    return () => clearInterval(timer);
-  }, [autoRefresh, hasActiveLayout, refreshInterval, handleRefresh]);
-
   const hasUsage =
     summary.messageCount > 0 ||
     summary.totals.totalCost > 0 ||
@@ -237,119 +394,98 @@ export const Dashboard = ({
   const isDailyPeriod = currentPeriod === 'daily';
   const miniTableGap = isWideLayout ? 2 : 1;
 
-  const headerCard = (withMarginBottom: boolean): ReactElement => (
-    <Box
-      flexDirection="column"
-      borderStyle="round"
-      borderColor="cyan"
-      paddingX={1}
-      paddingY={0}
-      marginBottom={withMarginBottom ? 1 : 0}
-    >
-      <Box
-        flexDirection="row"
-        justifyContent="space-between"
-        marginBottom={1}
-      >
-        <Text
-          color="cyanBright"
-          bold
-        >
-          Agent Exporter
-        </Text>
-        <Text color="gray">
-          Updated {lastUpdated.toLocaleTimeString()}
-          {isSyncing && ' • Syncing...'}
-          {isLoading && ' • Loading...'}
-        </Text>
-      </Box>
-      <Box
-        flexDirection="row"
-        justifyContent="space-between"
-        marginBottom={1}
-      >
-        <Text color="magentaBright">{rangeDescription}</Text>
-        <Text color="gray">
-          Period:{' '}
-          {chalk.bold(
-            currentPeriod.charAt(0).toUpperCase() + currentPeriod.slice(1),
-          )}
-        </Text>
-      </Box>
-      <Box
-        flexDirection="row"
-        justifyContent="space-between"
-      >
-        <Text color="gray">
-          Auto-refresh: {autoRefresh ? chalk.green('ON') : chalk.red('OFF')} (
-          {refreshInterval}s)
-        </Text>
-        <Text color="gray">
-          Next refresh: {autoRefresh ? `${timeUntilRefresh}s` : 'paused'}
-        </Text>
-      </Box>
-    </Box>
+  const headerCardElement = (
+    <HeaderCard
+      rangeDescription={rangeDescription}
+      currentPeriod={currentPeriod}
+      lastUpdated={lastUpdated}
+      isSyncing={isSyncing}
+      isLoading={isLoading}
+      autoRefresh={autoRefresh}
+      refreshInterval={refreshInterval}
+      isActive={hasActiveLayout}
+      compact={isCompactChrome}
+      onAutoRefresh={handleAutoRefresh}
+    />
   );
 
-  const headerPanelGrid = headerCard(false);
-  const headerPanelStacked = headerCard(false);
-
-  const controlsCard = (withMarginBottom: boolean): ReactElement => (
-    <Box
-      flexDirection="column"
-      borderStyle="round"
-      borderColor="blue"
-      paddingX={1}
-      paddingY={0}
-      marginBottom={withMarginBottom ? 1 : 0}
-    >
+  const controlsCard = (withMarginBottom: boolean): ReactElement =>
+    isCompactChrome ? (
       <Box
         flexDirection="row"
         justifyContent="space-between"
-        marginBottom={1}
+        marginBottom={withMarginBottom ? 1 : 0}
       >
         <Text
-          color="blueBright"
-          bold
+          color="cyan"
+          wrap="truncate-end"
         >
-          Controls
+          {chalk.bold('r')} Refresh • {chalk.bold('a')} Auto:{' '}
+          {autoRefresh ? chalk.green('ON') : chalk.red('OFF')} (
+          {refreshInterval}
+          s) • {chalk.bold('p')} Period • {chalk.bold('Ctrl+L')} Redraw •{' '}
+          {chalk.bold('?')} Help
         </Text>
-        <Text color="gray">Press keys to interact</Text>
       </Box>
-      <Box flexDirection="column">
-        <Text color="cyan">
-          {chalk.bold('Enter')} / {chalk.bold('r')} Refresh{'   '}
-          {chalk.bold('a')} Auto-refresh:{' '}
-          {autoRefresh ? chalk.green('ON') : chalk.red('OFF')}
-        </Text>
-        <Text color="magenta">
-          {chalk.bold('+')} / {chalk.bold('-')} Interval:{' '}
-          {chalk.bold(`${refreshInterval}s`)}
-        </Text>
-        <Text color="yellow">
-          {chalk.bold('p')} Cycle period →{' '}
-          {chalk.bold(
-            currentPeriod.charAt(0).toUpperCase() + currentPeriod.slice(1),
-          )}
-          {'   '}
-          {canNavigatePrevious && canNavigateNext
-            ? `${chalk.bold('<-/->')} Prev/Next period`
-            : canNavigatePrevious
-              ? `${chalk.bold('<-')} Prev period`
-              : canNavigateNext
-                ? `${chalk.bold('->')} Next period`
-                : 'No adjacent periods available'}
-        </Text>
-        <Text color="red">{chalk.bold('Ctrl+C')} Exit</Text>
+    ) : (
+      <Box
+        flexDirection="column"
+        borderStyle="round"
+        borderColor="blue"
+        paddingX={1}
+        paddingY={0}
+        marginBottom={withMarginBottom ? 1 : 0}
+      >
+        <Box
+          flexDirection="row"
+          justifyContent="space-between"
+          marginBottom={1}
+        >
+          <Text
+            color="blueBright"
+            bold
+          >
+            Controls
+          </Text>
+          <Text color="gray">Press keys to interact</Text>
+        </Box>
+        <Box flexDirection="column">
+          <Text color="cyan">
+            {chalk.bold('Enter')} / {chalk.bold('r')} Refresh{'   '}
+            {chalk.bold('a')} Auto-refresh:{' '}
+            {autoRefresh ? chalk.green('ON') : chalk.red('OFF')}
+          </Text>
+          <Text color="magenta">
+            {chalk.bold('+')} / {chalk.bold('-')} Interval:{' '}
+            {chalk.bold(`${refreshInterval}s`)}
+          </Text>
+          <Text color="yellow">
+            {chalk.bold('p')} Cycle period →{' '}
+            {chalk.bold(
+              currentPeriod.charAt(0).toUpperCase() + currentPeriod.slice(1),
+            )}
+            {'   '}
+            {canNavigatePrevious && canNavigateNext
+              ? `${chalk.bold('<-/->')} Prev/Next period`
+              : canNavigatePrevious
+                ? `${chalk.bold('<-')} Prev period`
+                : canNavigateNext
+                  ? `${chalk.bold('->')} Next period`
+                  : 'No adjacent periods available'}
+          </Text>
+          <Text color="red">{chalk.bold('Ctrl+C')} Exit</Text>
+        </Box>
       </Box>
-    </Box>
-  );
+    );
 
   const helpOverlay = (): ReactElement => (
     <Box
       flexDirection="column"
+      width={terminalWidth}
+      height={terminalHeight}
       paddingX={1}
       paddingY={1}
+      overflow="hidden"
     >
       <Box
         flexDirection="column"
@@ -389,7 +525,8 @@ export const Dashboard = ({
             {chalk.bold('<-')} Previous period / {chalk.bold('->')} Next period
           </Text>
           <Text color="white">
-            {chalk.bold('?')} Show or hide this help view
+            {chalk.bold('Ctrl+L')} Redraw screen / {chalk.bold('?')} Show or
+            hide this help view
           </Text>
           <Text color="red">{chalk.bold('Ctrl+C')} Exit the dashboard</Text>
         </Box>
@@ -398,8 +535,8 @@ export const Dashboard = ({
           marginTop={1}
         >
           <Text color="gray">
-            Auto-refresh runs every {refreshInterval}s while enabled (next
-            refresh in {autoRefresh ? `${timeUntilRefresh}s` : 'paused'}).
+            Auto-refresh runs every {refreshInterval}s while enabled (
+            {autoRefresh ? 'active' : 'paused'}).
           </Text>
           <Text color="gray">
             Press {chalk.bold('?')}, {chalk.bold('Esc')}, or{' '}
@@ -516,38 +653,66 @@ export const Dashboard = ({
     [summary.totals],
   );
 
+  const estimatedTopRows = isWideLayout
+    ? isCompactChrome
+      ? 11
+      : 16
+    : isGridLayout
+      ? isCompactChrome
+        ? 21
+        : 29
+      : isCompactLayout
+        ? 22
+        : isCompactChrome
+          ? 28
+          : 38;
+  const remainingChartHeight = terminalHeight - estimatedTopRows;
+  const showCharts = remainingChartHeight >= 10;
+  const maxLegendSlices = Math.max(3, Math.min(10, remainingChartHeight - 2));
+
   const providerChartSlices = useMemo<PieChartSlice[]>(
     () =>
-      summary.providerRows.map((row) => ({
-        id: row.name,
-        label: row.name,
-        value: row.totalCost,
-      })),
-    [summary.providerRows],
+      capChartSlices(
+        summary.providerRows.map((row) => ({
+          id: row.name,
+          label: row.name,
+          value: row.totalCost,
+        })),
+        maxLegendSlices,
+      ),
+    [summary.providerRows, maxLegendSlices],
   );
 
   const modelChartSlices = useMemo<PieChartSlice[]>(
     () =>
-      summary.modelRows.map((row) => ({
-        id: row.name,
-        label: useRawLabels ? row.name : getModelDisplayName(row.name),
-        value: row.totalCost,
-      })),
-    [summary.modelRows, useRawLabels],
+      capChartSlices(
+        summary.modelRows.map((row) => ({
+          id: row.name,
+          label: useRawLabels ? row.name : getModelDisplayName(row.name),
+          value: row.totalCost,
+        })),
+        maxLegendSlices,
+      ),
+    [summary.modelRows, useRawLabels, maxLegendSlices],
   );
 
   const showTokenChart = tokenChartSlices.some((slice) => slice.value > 0);
   const showProviderChart = summary.providerRows.length >= 2;
   const chartContentWidth = Math.max(1, terminalWidth - 2);
-  const wideAvailableWidth = Math.max(3, chartContentWidth - miniTableGap * 2);
-  const wideQuickStatsWidth = Math.floor(wideAvailableWidth * 0.3);
-  const wideProvidersWidth = Math.floor(wideAvailableWidth * 0.35);
-  const wideModelsWidth =
-    wideAvailableWidth - wideQuickStatsWidth - wideProvidersWidth;
+  const wideAvailableWidth = Math.max(4, chartContentWidth - miniTableGap * 3);
+  const wideQuickStatsWidth = Math.floor(wideAvailableWidth * 0.22);
+  const wideProvidersWidth = Math.floor(wideAvailableWidth * 0.26);
+  const wideModelsWidth = Math.floor(wideAvailableWidth * 0.28);
+  const wideHarnessesWidth =
+    wideAvailableWidth -
+    wideQuickStatsWidth -
+    wideProvidersWidth -
+    wideModelsWidth;
   const wideColumnWidths = [
     wideQuickStatsWidth,
     wideProvidersWidth,
     wideModelsWidth,
+    wideHarnessesWidth,
   ];
   const maxChartsPerRow = isWideLayout || isGridLayout ? 3 : 2;
   const visibleCharts = [
@@ -615,61 +780,41 @@ export const Dashboard = ({
   let miniTablesContent: ReactElement;
 
   if (isWideLayout) {
-    const primaryWideSections = miniTableSections.slice(0, 3);
-    const harnessesSection = miniTableSections[3];
     miniTablesContent = (
       <Box
-        flexDirection="column"
+        flexDirection="row"
         width={chartContentWidth}
         marginBottom={1}
       >
-        <Box
-          flexDirection="row"
-          width={chartContentWidth}
-        >
-          {primaryWideSections.map((section, index) => (
-            <Box
-              key={section.key}
-              flexDirection="column"
-              flexShrink={0}
-              marginRight={
-                index < primaryWideSections.length - 1 ? miniTableGap : 0
-              }
-              width={wideColumnWidths[index]}
-            >
-              {section.title ? (
-                <Text
-                  color="blueBright"
-                  bold
-                >
-                  {section.title}
-                </Text>
-              ) : null}
-              {section.content}
-            </Box>
-          ))}
-        </Box>
-        <Box
-          flexDirection="column"
-          marginTop={1}
-        >
-          {harnessesSection.title ? (
-            <Text
-              color="blueBright"
-              bold
-            >
-              {harnessesSection.title}
-            </Text>
-          ) : null}
-          {harnessesSection.content}
-        </Box>
+        {miniTableSections.map((section, index) => (
+          <Box
+            key={section.key}
+            flexDirection="column"
+            flexShrink={0}
+            marginRight={
+              index < miniTableSections.length - 1 ? miniTableGap : 0
+            }
+            width={wideColumnWidths[index]}
+            overflow="hidden"
+          >
+            {section.title ? (
+              <Text
+                color="blueBright"
+                bold
+              >
+                {section.title}
+              </Text>
+            ) : null}
+            {section.content}
+          </Box>
+        ))}
       </Box>
     );
   } else if (isGridLayout) {
     const gridSections: MiniTableSection[] = [
       {
         key: 'dashboard-header-panel',
-        content: headerPanelGrid,
+        content: headerCardElement,
       },
       {
         key: 'controls-panel-grid',
@@ -731,7 +876,7 @@ export const Dashboard = ({
     const stackedSections: MiniTableSection[] = [
       {
         key: 'dashboard-header-panel-stacked',
-        content: headerPanelStacked,
+        content: headerCardElement,
       },
       {
         key: 'controls-panel-stacked',
@@ -827,8 +972,11 @@ export const Dashboard = ({
   return (
     <Box
       flexDirection="column"
+      width={terminalWidth}
+      height={terminalHeight}
       paddingX={1}
-      paddingY={1}
+      paddingY={terminalHeight >= 20 ? 1 : 0}
+      overflow="hidden"
     >
       {/* Agent Exporter Header & Controls */}
       {isWideLayout ? (
@@ -841,7 +989,7 @@ export const Dashboard = ({
             flexGrow={1}
             marginRight={miniTableGap}
           >
-            {headerCard(false)}
+            {headerCardElement}
           </Box>
           <Box
             flexDirection="column"
@@ -862,118 +1010,121 @@ export const Dashboard = ({
       ) : null}
 
       {/* Usage & Cost Charts */}
-      {(() => {
-        const wideColumns = [
-          {
-            key: 'tokens-chart',
-            title: 'Tokens',
-            slices: tokenChartSlices,
-            width: wideQuickStatsWidth,
-            visible: showTokenChart,
-          },
-          {
-            key: 'providers-chart',
-            title: 'Providers',
-            slices: providerChartSlices,
-            width: wideProvidersWidth,
-            visible: showProviderChart,
-          },
-          {
-            key: 'models-chart',
-            title: 'Models',
-            slices: modelChartSlices,
-            width: wideModelsWidth,
-            visible: true,
-          },
-        ];
+      {showCharts
+        ? (() => {
+            const wideColumns = [
+              {
+                key: 'tokens-chart',
+                title: 'Tokens',
+                slices: tokenChartSlices,
+                width: wideQuickStatsWidth,
+                visible: showTokenChart,
+              },
+              {
+                key: 'providers-chart',
+                title: 'Providers',
+                slices: providerChartSlices,
+                width: wideProvidersWidth,
+                visible: showProviderChart,
+              },
+              {
+                key: 'models-chart',
+                title: 'Models',
+                slices: modelChartSlices,
+                width: wideModelsWidth + miniTableGap + wideHarnessesWidth,
+                visible: true,
+              },
+            ];
 
-        const renderChartRow = (
-          rowCharts: {
-            key: string;
-            title: string;
-            slices: PieChartSlice[];
-            width: number;
-            visible: boolean;
-          }[],
-          rowKey: string,
-          align: 'left' | 'center',
-          marginBottom: number,
-        ): ReactElement => (
-          <Box
-            key={rowKey}
-            flexDirection="row"
-            width={chartContentWidth}
-            marginBottom={marginBottom}
-            overflow="hidden"
-          >
-            {rowCharts.map((chart, chartIndex) => {
-              const isLastInRow = chartIndex === rowCharts.length - 1;
-              return (
-                <Box
-                  key={chart.key}
-                  width={chart.width}
-                  flexShrink={0}
-                  marginRight={isLastInRow ? 0 : miniTableGap}
-                  overflow="hidden"
-                >
-                  {chart.visible ? (
-                    <PieChart
-                      slices={chart.slices}
+            const renderChartRow = (
+              rowCharts: {
+                key: string;
+                title: string;
+                slices: PieChartSlice[];
+                width: number;
+                visible: boolean;
+              }[],
+              rowKey: string,
+              align: 'left' | 'center',
+              marginBottom: number,
+            ): ReactElement => (
+              <Box
+                key={rowKey}
+                flexDirection="row"
+                width={chartContentWidth}
+                marginBottom={marginBottom}
+                overflow="hidden"
+              >
+                {rowCharts.map((chart, chartIndex) => {
+                  const isLastInRow = chartIndex === rowCharts.length - 1;
+                  return (
+                    <Box
+                      key={chart.key}
                       width={chart.width}
-                      title={chart.title}
-                      align={align}
-                      showLegend
-                      showPercentages
-                    />
-                  ) : null}
-                </Box>
-              );
-            })}
-          </Box>
-        );
+                      flexShrink={0}
+                      marginRight={isLastInRow ? 0 : miniTableGap}
+                      overflow="hidden"
+                    >
+                      {chart.visible ? (
+                        <PieChart
+                          slices={chart.slices}
+                          width={chart.width}
+                          title={chart.title}
+                          align={align}
+                          showLegend
+                          showPercentages
+                        />
+                      ) : null}
+                    </Box>
+                  );
+                })}
+              </Box>
+            );
 
-        if (isWideLayout) {
-          return renderChartRow(wideColumns, 'wide-chart-row', 'left', 1);
-        }
+            if (isWideLayout) {
+              return renderChartRow(wideColumns, 'wide-chart-row', 'left', 1);
+            }
 
-        return (
-          <Box
-            flexDirection="column"
-            width={chartContentWidth}
-            marginBottom={1}
-            overflow="hidden"
-          >
-            {chartRows.map((rowCharts, rowIndex) => {
-              const rowGapTotal = miniTableGap * (rowCharts.length - 1);
-              const availableWidth = Math.max(
-                rowCharts.length,
-                chartContentWidth - rowGapTotal,
-              );
-              const baseChartWidth = Math.floor(
-                availableWidth / rowCharts.length,
-              );
+            return (
+              <Box
+                flexDirection="column"
+                width={chartContentWidth}
+                marginBottom={1}
+                overflow="hidden"
+              >
+                {chartRows.map((rowCharts, rowIndex) => {
+                  const rowGapTotal = miniTableGap * (rowCharts.length - 1);
+                  const availableWidth = Math.max(
+                    rowCharts.length,
+                    chartContentWidth - rowGapTotal,
+                  );
+                  const baseChartWidth = Math.floor(
+                    availableWidth / rowCharts.length,
+                  );
 
-              const sizedCharts = rowCharts.map((chart, chartIndex) => {
-                const isLastInRow = chartIndex === rowCharts.length - 1;
-                return {
-                  ...chart,
-                  width: isLastInRow
-                    ? availableWidth - baseChartWidth * (rowCharts.length - 1)
-                    : baseChartWidth,
-                  visible: true,
-                };
-              });
+                  const sizedCharts = rowCharts.map((chart, chartIndex) => {
+                    const isLastInRow = chartIndex === rowCharts.length - 1;
+                    return {
+                      ...chart,
+                      width: isLastInRow
+                        ? availableWidth -
+                          baseChartWidth * (rowCharts.length - 1)
+                        : baseChartWidth,
+                      visible: true,
+                    };
+                  });
 
-              return renderChartRow(
-                sizedCharts,
-                `chart-row-${rowIndex}`,
-                'center',
-                rowIndex < chartRows.length - 1 ? miniTableGap : 0,
-              );
-            })}
-          </Box>
-        );
-      })()}
+                  return renderChartRow(
+                    sizedCharts,
+                    `chart-row-${rowIndex}`,
+                    'center',
+                    rowIndex < chartRows.length - 1 ? miniTableGap : 0,
+                  );
+                })}
+              </Box>
+            );
+          })()
+        : null}
 
       {!hasUsage ? (
         <Box marginTop={1}>

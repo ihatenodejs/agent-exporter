@@ -1,5 +1,5 @@
 import {Box, Text} from 'ink';
-import {useMemo, useRef} from 'react';
+import {memo, useMemo, useRef} from 'react';
 
 import type {ReactElement} from 'react';
 
@@ -201,14 +201,14 @@ const createRasterRows = (
   return rows;
 };
 
-export const PieChart = ({
+export const PieChart = memo(function PieChart({
   slices,
   width,
   title,
   align = 'center',
   showLegend = false,
   showPercentages = false,
-}: PieChartProps): ReactElement => {
+}: PieChartProps): ReactElement {
   const isLeftAligned = align === 'left';
   const generatedColors = useRef(new Map<string, string>());
   const initialHue = useRef(Math.random() * 360);
@@ -443,4 +443,4 @@ export const PieChart = ({
       )}
     </Box>
   );
-};
+});
