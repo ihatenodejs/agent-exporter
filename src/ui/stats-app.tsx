@@ -121,24 +121,44 @@ export const StatsApp = ({
     return {visible, hidden};
   };
 
-  const zeroUsageProviderRows = summary.providerRows.filter(isZeroUsageRow);
+  const prepareRows = (
+    rows: AggregatedUsageRow[],
+    filterZeroUsage: boolean,
+  ): {
+    visible: AggregatedUsageRow[];
+    hiddenCount: number;
+    zeroUsageHiddenCount: number;
+  } => {
+    const zeroUsageRows = filterZeroUsage ? rows.filter(isZeroUsageRow) : [];
+    const baseRows =
+      showHidden || !filterZeroUsage
+        ? rows
+        : rows.filter((row) => !isZeroUsageRow(row));
+    const {visible, hidden} = showHidden
+      ? {visible: baseRows, hidden: [] as AggregatedUsageRow[]}
+      : splitRows(baseRows);
 
-  const baseProviderRows = showHidden
-    ? summary.providerRows
-    : summary.providerRows.filter((row) => !isZeroUsageRow(row));
+    return {
+      visible,
+      hiddenCount: showHidden ? 0 : hidden.length,
+      zeroUsageHiddenCount: showHidden ? 0 : zeroUsageRows.length,
+    };
+  };
 
-  const {visible: providerRows, hidden: hiddenProviderRows} = showHidden
-    ? {visible: baseProviderRows, hidden: [] as AggregatedUsageRow[]}
-    : splitRows(baseProviderRows);
-  const {visible: modelRows, hidden: hiddenModelRows} = showHidden
-    ? {visible: summary.modelRows, hidden: [] as AggregatedUsageRow[]}
-    : splitRows(summary.modelRows);
-
-  const providersHidden = showHidden ? 0 : hiddenProviderRows.length;
-  const zeroUsageProvidersHidden = showHidden
-    ? 0
-    : zeroUsageProviderRows.length;
-  const modelsHidden = showHidden ? 0 : hiddenModelRows.length;
+  const {
+    visible: harnessRows,
+    hiddenCount: harnessesHidden,
+    zeroUsageHiddenCount: zeroUsageHarnessesHidden,
+  } = prepareRows(summary.harnessRows, true);
+  const {
+    visible: providerRows,
+    hiddenCount: providersHidden,
+    zeroUsageHiddenCount: zeroUsageProvidersHidden,
+  } = prepareRows(summary.providerRows, true);
+  const {visible: modelRows, hiddenCount: modelsHidden} = prepareRows(
+    summary.modelRows,
+    false,
+  );
 
   const isDailyPeriod = periodLabel === 'Today';
 
@@ -254,6 +274,35 @@ export const StatsApp = ({
 
       <Section title="Totals">
         <Table data={totalsTableData} />
+      </Section>
+
+      <Section title="Harnesses">
+        {harnessRows.length > 0 ? (
+          <Box flexDirection="column">
+            <Table
+              data={harnessRows.map((row) =>
+                buildUsageRow(row, {
+                  messageValue:
+                    row.name === 'codex' || row.name === 'ccusage'
+                      ? chalk.gray('-')
+                      : undefined,
+                }),
+              )}
+            />
+            {harnessesHidden > 0 ? (
+              <Text color="gray">
+                {`+${harnessesHidden} more harness${harnessesHidden === 1 ? '' : 'es'} hidden (use --show-hidden)`}
+              </Text>
+            ) : null}
+            {zeroUsageHarnessesHidden > 0 ? (
+              <Text color="gray">
+                {`+${zeroUsageHarnessesHidden} more harness${zeroUsageHarnessesHidden === 1 ? '' : 'es'} hidden (use --show-hidden)`}
+              </Text>
+            ) : null}
+          </Box>
+        ) : (
+          <Text color="gray">No harness activity for this range.</Text>
+        )}
       </Section>
 
       <Section title="Providers">

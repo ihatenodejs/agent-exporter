@@ -103,6 +103,7 @@ describe('CodexAdapter', () => {
     expect(usageEntries).toHaveLength(2);
     expect(usageEntries[0]).toEqual({
       date: '2026-08-13',
+      harness: 'codex',
       provider: 'codex',
       model: 'gpt-5.6-sol',
       inputTokens: 600,
@@ -115,6 +116,7 @@ describe('CodexAdapter', () => {
     });
     expect(usageEntries[1]).toEqual({
       date: '2026-08-13',
+      harness: 'codex',
       provider: 'codex',
       model: 'gpt-4o',
       inputTokens: 600,

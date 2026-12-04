@@ -211,6 +211,7 @@ const transformUsageEntriesToMessages = (
     const message: UnifiedMessage = {
       id: `${adapter.name}-${entry.provider}-${entry.date}-${entry.model}`,
       sessionId: `${adapter.name}-session-${entry.date}`,
+      harness: entry.harness ?? adapter.name,
       provider: entry.provider,
       model: entry.model,
       inputTokens: entry.inputTokens,

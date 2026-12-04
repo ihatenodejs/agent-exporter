@@ -172,7 +172,8 @@ export class OhMyPiAdapter implements MessagesProviderAdapter {
                 unifiedMessages.push({
                   id: assistantEntry.id,
                   sessionId,
-                  provider: 'oh-my-pi',
+                  harness: this.name,
+                  provider: message.provider,
                   model: message.model,
                   inputTokens: usage.input,
                   outputTokens: usage.output,

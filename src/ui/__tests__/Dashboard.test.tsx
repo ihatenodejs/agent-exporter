@@ -5,7 +5,11 @@ import {render} from 'ink';
 
 import {Dashboard} from '../Dashboard';
 
-import type {AggregatedUsageRow, UsageSummary} from '../../core/statistics';
+import type {
+  AggregatedUsageRow,
+  HarnessUsageRow,
+  UsageSummary,
+} from '../../core/statistics';
 import type {ReactElement} from 'react';
 
 class CaptureStream extends Writable {
@@ -69,9 +73,11 @@ const createUsageRow = (
 });
 
 const createUsageSummary = ({
+  harnessRows = [],
   providerRows = [],
   modelRows = [],
 }: {
+  readonly harnessRows?: HarnessUsageRow[];
   readonly providerRows?: AggregatedUsageRow[];
   readonly modelRows?: AggregatedUsageRow[];
 } = {}): UsageSummary => {
@@ -89,6 +95,7 @@ const createUsageSummary = ({
       totalCost,
       totalTokens,
     },
+    harnessRows,
     providerRows,
     modelRows,
     messageCount,
@@ -406,5 +413,21 @@ describe('Dashboard charts', () => {
     expect(output).toContain(
       '⚠ Pricing sync failed (HTTP 503); using cached prices',
     );
+  });
+
+  it('renders Top Harnesses alongside Top Providers', async () => {
+    const summary = createUsageSummary({
+      harnessRows: [
+        {...createUsageRow('oh-my-pi', 4.57, 90_533_599, 398), providers: []},
+      ],
+      providerRows: [createUsageRow('opencode-go', 0.33, 24_976_113, 131)],
+      modelRows: [createUsageRow('deepseek-v4.1-flash', 0.33, 24_976_113, 131)],
+    });
+    const output = await renderDashboard(summary, 119, 42, true);
+
+    expect(output).toContain('▸ Top Harnesses');
+    expect(output).toContain('oh-my-pi');
+    expect(output).toContain('▸ Top Providers');
+    expect(output).toContain('opencode-go');
   });
 });

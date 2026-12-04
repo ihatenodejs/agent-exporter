@@ -231,6 +231,7 @@ export const Dashboard = ({
     summary.messageCount > 0 ||
     summary.totals.totalCost > 0 ||
     summary.totals.totalTokens > 0 ||
+    summary.harnessRows.length > 0 ||
     summary.providerRows.length > 0 ||
     summary.modelRows.length > 0;
   const isDailyPeriod = currentPeriod === 'daily';
@@ -449,6 +450,21 @@ export const Dashboard = ({
       }));
   }, [summary]);
 
+  const topHarnessRows = useMemo<MiniUsageRow[]>(() => {
+    if (summary.harnessRows.length === 0) {
+      return [];
+    }
+
+    return [...summary.harnessRows]
+      .sort((a, b) => b.totalCost - a.totalCost)
+      .slice(0, 5)
+      .map((row) => ({
+        Name: chalk.bold(row.name),
+        Cost: formatCurrency(row.totalCost),
+        Tokens: formatTokens(row.totalTokens),
+      }));
+  }, [summary.harnessRows]);
+
   const topModelRows = useMemo<MiniUsageRow[]>(() => {
     if (summary.modelRows.length === 0) {
       return [];
@@ -583,38 +599,70 @@ export const Dashboard = ({
           <Text color="gray">No model activity</Text>
         ),
     },
+    {
+      key: 'top-harnesses-table',
+      title: '▸ Top Harnesses',
+      rowWidth: '35%',
+      content:
+        topHarnessRows.length > 0 ? (
+          <Table data={topHarnessRows} />
+        ) : (
+          <Text color="gray">No harness activity</Text>
+        ),
+    },
   ];
 
   let miniTablesContent: ReactElement;
 
   if (isWideLayout) {
+    const primaryWideSections = miniTableSections.slice(0, 3);
+    const harnessesSection = miniTableSections[3];
     miniTablesContent = (
       <Box
-        flexDirection="row"
+        flexDirection="column"
         width={chartContentWidth}
         marginBottom={1}
       >
-        {miniTableSections.map((section, index) => (
-          <Box
-            key={section.key}
-            flexDirection="column"
-            flexShrink={0}
-            marginRight={
-              index < miniTableSections.length - 1 ? miniTableGap : 0
-            }
-            width={wideColumnWidths[index]}
-          >
-            {section.title ? (
-              <Text
-                color="blueBright"
-                bold
-              >
-                {section.title}
-              </Text>
-            ) : null}
-            {section.content}
-          </Box>
-        ))}
+        <Box
+          flexDirection="row"
+          width={chartContentWidth}
+        >
+          {primaryWideSections.map((section, index) => (
+            <Box
+              key={section.key}
+              flexDirection="column"
+              flexShrink={0}
+              marginRight={
+                index < primaryWideSections.length - 1 ? miniTableGap : 0
+              }
+              width={wideColumnWidths[index]}
+            >
+              {section.title ? (
+                <Text
+                  color="blueBright"
+                  bold
+                >
+                  {section.title}
+                </Text>
+              ) : null}
+              {section.content}
+            </Box>
+          ))}
+        </Box>
+        <Box
+          flexDirection="column"
+          marginTop={1}
+        >
+          {harnessesSection.title ? (
+            <Text
+              color="blueBright"
+              bold
+            >
+              {harnessesSection.title}
+            </Text>
+          ) : null}
+          {harnessesSection.content}
+        </Box>
       </Box>
     );
   } else if (isGridLayout) {

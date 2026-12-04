@@ -21,8 +21,13 @@ export interface AggregatedUsageRow {
   activeDays: number;
 }
 
+export interface HarnessUsageRow extends AggregatedUsageRow {
+  providers: AggregatedUsageRow[];
+}
+
 export interface UsageSummary {
   totals: CCUsageExport['totals'];
+  harnessRows: HarnessUsageRow[];
   providerRows: AggregatedUsageRow[];
   modelRows: AggregatedUsageRow[];
   messageCount: number;
@@ -74,12 +79,37 @@ function accumulateMessage(
   row.totalCost += Number.isFinite(message.cost) ? message.cost : 0;
 }
 
+function trackMessageInMap(
+  usageMap: Map<string, AggregatedUsageRow>,
+  dayTracker: Map<string, Set<string>>,
+  key: string,
+  message: UnifiedMessage,
+): void {
+  let row = usageMap.get(key);
+  if (row === undefined) {
+    row = createEmptyRow(key);
+    usageMap.set(key, row);
+    dayTracker.set(key, new Set());
+  }
+
+  accumulateMessage(row, message);
+
+  if (message.date) {
+    dayTracker.get(key)?.add(message.date);
+  }
+}
+
 function mapToSortedRows(
   usageMap: Map<string, AggregatedUsageRow>,
+  dayTracker: Map<string, Set<string>>,
 ): AggregatedUsageRow[] {
   const rows = Array.from(usageMap.values());
   for (const row of rows) {
     finalizeRow(row);
+    const dates = dayTracker.get(row.name);
+    if (dates) {
+      row.activeDays = dates.size;
+    }
   }
   rows.sort((a, b) => {
     if (b.totalCost === a.totalCost) {
@@ -94,6 +124,15 @@ export function computeUsageSummary(
   messages: UnifiedMessage[],
   dailyUsage: DailyUsage[],
 ): UsageSummary {
+  const harnessMap = new Map<string, AggregatedUsageRow>();
+  const harnessDayTracker = new Map<string, Set<string>>();
+  const harnessProvidersMap = new Map<
+    string,
+    {
+      usage: Map<string, AggregatedUsageRow>;
+      days: Map<string, Set<string>>;
+    }
+  >();
   const providerMap = new Map<string, AggregatedUsageRow>();
   const modelMap = new Map<string, AggregatedUsageRow>();
   const providerDayTracker = new Map<string, Set<string>>();
@@ -102,45 +141,45 @@ export function computeUsageSummary(
   for (const message of messages) {
     const providerName = getCanonicalProviderName(message.provider);
     const modelName = message.model;
-    const date = message.date;
+    const harnessName = message.harness?.trim();
 
-    let providerRow = providerMap.get(providerName);
-    if (providerRow === undefined) {
-      providerRow = createEmptyRow(providerName);
-      providerMap.set(providerName, providerRow);
-      providerDayTracker.set(providerName, new Set());
-    }
+    trackMessageInMap(providerMap, providerDayTracker, providerName, message);
+    trackMessageInMap(modelMap, modelDayTracker, modelName, message);
 
-    let modelRow = modelMap.get(modelName);
-    if (modelRow === undefined) {
-      modelRow = createEmptyRow(modelName);
-      modelMap.set(modelName, modelRow);
-      modelDayTracker.set(modelName, new Set());
-    }
+    if (harnessName) {
+      trackMessageInMap(harnessMap, harnessDayTracker, harnessName, message);
 
-    accumulateMessage(providerRow, message);
-    accumulateMessage(modelRow, message);
-
-    if (date) {
-      const providerDates = providerDayTracker.get(providerName);
-      const modelDates = modelDayTracker.get(modelName);
-      if (providerDates) providerDates.add(date);
-      if (modelDates) modelDates.add(date);
+      let harnessProviders = harnessProvidersMap.get(harnessName);
+      if (harnessProviders === undefined) {
+        harnessProviders = {
+          usage: new Map(),
+          days: new Map(),
+        };
+        harnessProvidersMap.set(harnessName, harnessProviders);
+      }
+      trackMessageInMap(
+        harnessProviders.usage,
+        harnessProviders.days,
+        providerName,
+        message,
+      );
     }
   }
 
-  for (const [providerName, dates] of providerDayTracker.entries()) {
-    const providerRow = providerMap.get(providerName);
-    if (providerRow) providerRow.activeDays = dates.size;
-  }
-
-  for (const [modelName, dates] of modelDayTracker.entries()) {
-    const modelRow = modelMap.get(modelName);
-    if (modelRow) modelRow.activeDays = dates.size;
-  }
-
-  const providerRows = mapToSortedRows(providerMap);
-  const modelRows = mapToSortedRows(modelMap);
+  const harnessRows: HarnessUsageRow[] = mapToSortedRows(
+    harnessMap,
+    harnessDayTracker,
+  ).map((row) => {
+    const providersEntry = harnessProvidersMap.get(row.name);
+    return {
+      ...row,
+      providers: providersEntry
+        ? mapToSortedRows(providersEntry.usage, providersEntry.days)
+        : [],
+    };
+  });
+  const providerRows = mapToSortedRows(providerMap, providerDayTracker);
+  const modelRows = mapToSortedRows(modelMap, modelDayTracker);
 
   const exportData = generateCCUsageExport(dailyUsage);
   const totals = exportData.totals;
@@ -153,6 +192,7 @@ export function computeUsageSummary(
 
   return {
     totals,
+    harnessRows,
     providerRows,
     modelRows,
     messageCount: messages.length,

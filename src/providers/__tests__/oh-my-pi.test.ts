@@ -58,7 +58,8 @@ describe('OhMyPiAdapter', () => {
       expect(messages[0]).toEqual({
         id: 'omp-message-1',
         sessionId: 'omp-session-1',
-        provider: 'oh-my-pi',
+        harness: 'oh-my-pi',
+        provider: 'anthropic',
         model: 'claude-sonnet-4-5',
         inputTokens: 120,
         outputTokens: 240,
@@ -94,7 +95,43 @@ describe('OhMyPiAdapter', () => {
       const messages = await adapter.fetchMessages();
 
       expect(messages).toHaveLength(1);
+      expect(messages[0]?.harness).toBe('oh-my-pi');
+      expect(messages[0]?.provider).toBe('google-antigravity');
       expect(messages[0]?.cost).toBe(4.575);
+    } finally {
+      rmSync(tempRoot, {recursive: true, force: true});
+    }
+  });
+
+  it('preserves distinct underlying providers under the oh-my-pi harness', async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), 'oh-my-pi-sessions-'));
+    try {
+      const sessionDirectory = join(tempRoot, '-multi-provider');
+      mkdirSync(sessionDirectory, {recursive: true});
+      writeFileSync(
+        join(sessionDirectory, '2026-12-03_omp-multi.jsonl'),
+        [
+          '{"type":"session","id":"omp-multi-1"}',
+          '{"type":"message","id":"omp-m1","timestamp":"2026-12-03T10:00:00.000Z","message":{"role":"assistant","provider":"opencode-go","model":"deepseek-v4.1-flash","timestamp":1796292000000,"usage":{"input":1000,"output":200,"cacheWrite":0,"cacheRead":500,"totalTokens":1700,"cost":{"total":0.25}}}}',
+          '{"type":"message","id":"omp-m2","timestamp":"2026-12-03T10:01:00.000Z","message":{"role":"assistant","provider":"openai-codex","model":"gpt-6.1-terra","timestamp":1796292060000,"usage":{"input":500,"output":100,"cacheWrite":0,"cacheRead":0,"totalTokens":600,"cost":{"total":0.75}}}}',
+        ].join('\n'),
+      );
+
+      const messages = await new OhMyPiAdapter(tempRoot).fetchMessages();
+      expect(
+        messages.map((m) => ({
+          harness: m.harness,
+          provider: m.provider,
+          model: m.model,
+        })),
+      ).toEqual([
+        {
+          harness: 'oh-my-pi',
+          provider: 'opencode-go',
+          model: 'deepseek-v4.1-flash',
+        },
+        {harness: 'oh-my-pi', provider: 'openai-codex', model: 'gpt-6.1-terra'},
+      ]);
     } finally {
       rmSync(tempRoot, {recursive: true, force: true});
     }
