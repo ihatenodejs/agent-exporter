@@ -191,7 +191,8 @@ jobs:
           set -euo pipefail
           git fetch --no-tags origin \
             refs/heads/release/main:refs/heads/release/main \
-            refs/heads/release/dev:refs/heads/release/dev
+            refs/heads/release/dev:refs/heads/release/dev \
+            '+refs/notes/semantic-release*:refs/notes/semantic-release*'
           git checkout -B "$GITHUB_REF_NAME" "$GITHUB_SHA"
           PLAN_ORIGIN="$RUNNER_TEMP/plan-origin.git"
           rm -rf "$PLAN_ORIGIN"

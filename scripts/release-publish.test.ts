@@ -641,6 +641,40 @@ describe('release publication', () => {
     expect(gh.pullRequests).toHaveLength(1);
   });
 
+  test('records and pushes the semantic-release channel note for dev releases', async () => {
+    const scenario = await createScenario({channel: 'dev'});
+
+    const first = await publishOrRecoverRelease(scenario.request, {
+      run: scenario.run,
+    });
+    expect(first.skipped).toBe(false);
+    expect(first.actions).toContain(`note:recorded v${scenario.version}`);
+    expect(
+      scenario.git([
+        'ls-remote',
+        'origin',
+        `refs/notes/semantic-release-v${scenario.version}`,
+      ]),
+    ).toContain(`refs/notes/semantic-release-v${scenario.version}`);
+    expect(
+      scenario
+        .git([
+          'notes',
+          '--ref',
+          `semantic-release-v${scenario.version}`,
+          'show',
+          scenario.sourceSha,
+        ])
+        .trim(),
+    ).toBe('{"channels":["dev"]}');
+
+    const second = await publishOrRecoverRelease(scenario.retry(), {
+      run: scenario.run,
+    });
+    expect(second.skipped).toBe(true);
+    expect(second.actions).toContain(`note:verified v${scenario.version}`);
+  });
+
   test('a failure after the tag resumes from the tag without a second version', async () => {
     const scenario = await createScenario({channel: 'stable'});
     scenario.failure.failNext(isNpmPublish);
