@@ -252,6 +252,7 @@ describe('CCUsage utilities', () => {
     expect(entries).toHaveLength(1);
     expect(entries[0]).toEqual({
       date: '2025-02-15',
+      harness: 'ccusage',
       provider: 'custom-gateway',
       model: 'claude-3-5-sonnet-20241022',
       inputTokens: 500,

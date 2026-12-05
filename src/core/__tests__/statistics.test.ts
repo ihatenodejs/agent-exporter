@@ -140,5 +140,83 @@ describe('computeUsageSummary', () => {
       totalTokens: 280,
       totalCost: 0.5,
     });
+    expect(summary.harnessRows).toEqual([]);
+  });
+
+  it('aggregates harness totals and per-harness provider breakdowns', () => {
+    const messages: UnifiedMessage[] = [
+      {
+        id: 'h1',
+        sessionId: 's1',
+        harness: 'oh-my-pi',
+        provider: 'opencode-go',
+        model: 'deepseek-v4.1-flash',
+        inputTokens: 1000,
+        outputTokens: 200,
+        reasoningTokens: 0,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 500,
+        cost: 0.3,
+        timestamp: Date.UTC(2026, 11, 3),
+        date: '2026-12-03',
+      },
+      {
+        id: 'h2',
+        sessionId: 's1',
+        harness: 'oh-my-pi',
+        provider: 'openai-codex',
+        model: 'gpt-6.1-terra',
+        inputTokens: 500,
+        outputTokens: 100,
+        reasoningTokens: 0,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 0,
+        cost: 1.2,
+        timestamp: Date.UTC(2026, 11, 3),
+        date: '2026-12-03',
+      },
+      {
+        id: 'h3',
+        sessionId: 's2',
+        harness: 'opencode',
+        provider: 'opencode-go',
+        model: 'deepseek-v4.1-flash',
+        inputTokens: 200,
+        outputTokens: 50,
+        reasoningTokens: 0,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 0,
+        cost: 0.1,
+        timestamp: Date.UTC(2026, 11, 3),
+        date: '2026-12-03',
+      },
+    ];
+
+    const summary = computeUsageSummary(messages, []);
+
+    expect(summary.harnessRows.map((row) => row.name)).toEqual([
+      'oh-my-pi',
+      'opencode',
+    ]);
+    expect(summary.harnessRows[0]).toMatchObject({
+      name: 'oh-my-pi',
+      messageCount: 2,
+      totalTokens: 2300,
+      totalCost: 1.5,
+      activeDays: 1,
+    });
+    expect(summary.harnessRows[0]?.providers.map((p) => p.name)).toEqual([
+      'openai-codex',
+      'opencode-go',
+    ]);
+    expect(summary.providerRows.map((p) => p.name)).toEqual([
+      'openai-codex',
+      'opencode-go',
+    ]);
+    expect(summary.providerRows[1]).toMatchObject({
+      name: 'opencode-go',
+      messageCount: 2,
+      totalCost: 0.4,
+    });
   });
 });

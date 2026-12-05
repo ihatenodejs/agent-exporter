@@ -31,6 +31,7 @@ export type Message = z.infer<typeof MessageSchema>;
 export interface UnifiedMessage {
   id: string;
   sessionId: string;
+  harness?: string;
   provider: string;
   model: string;
   inputTokens: number;
@@ -78,6 +79,7 @@ export interface CCUsageExport {
 
 export interface UsageEntry {
   date: string;
+  harness?: string;
   provider: string;
   model: string;
   inputTokens: number;

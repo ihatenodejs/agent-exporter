@@ -211,6 +211,7 @@ const transformUsageEntriesToMessages = (
     const message: UnifiedMessage = {
       id: `${adapter.name}-${entry.provider}-${entry.date}-${entry.model}`,
       sessionId: `${adapter.name}-session-${entry.date}`,
+      harness: entry.harness ?? adapter.name,
       provider: entry.provider,
       model: entry.model,
       inputTokens: entry.inputTokens,
@@ -622,12 +623,6 @@ async function displayDashboard(
 ): Promise<void> {
   let dbManager: DatabaseManager | undefined;
 
-  if (process.stdout.isTTY) {
-    process.stdout.write('\x1B[2J\x1B[3J\x1B[H');
-  } else {
-    console.clear();
-  }
-
   try {
     const db = initializeDatabase(dbPath);
     dbManager = new DatabaseManager(db);
@@ -767,6 +762,8 @@ async function displayDashboard(
     const {DashboardContainer} = await import('./ui/DashboardContainer');
     const {render} = await import('ink');
 
+    const clearHolder: {clear?: () => void} = {};
+
     const renderResult = render(
       React.createElement(DashboardContainer, {
         getRangeDescription: getCurrentRangeDescription,
@@ -775,11 +772,25 @@ async function displayDashboard(
         onPeriodChange: updatePeriod,
         onPeriodNavigate: navigatePeriod,
         currentPeriod,
+        onClearScreen: () => {
+          clearHolder.clear?.();
+        },
         onExit: () => {
           // Clean up will happen in finally block
         },
       }),
+      {
+        alternateScreen: true,
+        incrementalRendering: true,
+      },
     );
+
+    clearHolder.clear = () => {
+      renderResult.clear();
+      if (process.stdout.isTTY) {
+        process.stdout.write('\x1B[?2026h\x1B[2J\x1B[H\x1B[?2026l');
+      }
+    };
 
     await renderResult.waitUntilExit();
   } catch (error: unknown) {

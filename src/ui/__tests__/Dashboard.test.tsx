@@ -5,7 +5,11 @@ import {render} from 'ink';
 
 import {Dashboard} from '../Dashboard';
 
-import type {AggregatedUsageRow, UsageSummary} from '../../core/statistics';
+import type {
+  AggregatedUsageRow,
+  HarnessUsageRow,
+  UsageSummary,
+} from '../../core/statistics';
 import type {ReactElement} from 'react';
 
 class CaptureStream extends Writable {
@@ -69,9 +73,11 @@ const createUsageRow = (
 });
 
 const createUsageSummary = ({
+  harnessRows = [],
   providerRows = [],
   modelRows = [],
 }: {
+  readonly harnessRows?: HarnessUsageRow[];
   readonly providerRows?: AggregatedUsageRow[];
   readonly modelRows?: AggregatedUsageRow[];
 } = {}): UsageSummary => {
@@ -89,6 +95,7 @@ const createUsageSummary = ({
       totalCost,
       totalTokens,
     },
+    harnessRows,
     providerRows,
     modelRows,
     messageCount,
@@ -406,5 +413,129 @@ describe('Dashboard charts', () => {
     expect(output).toContain(
       '⚠ Pricing sync failed (HTTP 503); using cached prices',
     );
+  });
+
+  it('renders Top Harnesses alongside Top Providers', async () => {
+    const summary = createUsageSummary({
+      harnessRows: [
+        {...createUsageRow('oh-my-pi', 4.57, 90_533_599, 398), providers: []},
+      ],
+      providerRows: [createUsageRow('opencode-go', 0.33, 24_976_113, 131)],
+      modelRows: [createUsageRow('deepseek-v4.1-flash', 0.33, 24_976_113, 131)],
+    });
+    const output = await renderDashboard(summary, 119, 42, true);
+
+    expect(output).toContain('▸ Top Harnesses');
+    expect(output).toContain('oh-my-pi');
+    expect(output).toContain('▸ Top Providers');
+    expect(output).toContain('opencode-go');
+  });
+
+  it('degrades gracefully on zoomed/compact viewports without exceeding bounds', async () => {
+    const summary = createUsageSummary({
+      providerRows: [createUsageRow('anthropic', 1, 100)],
+      modelRows: [createUsageRow('model-a', 1, 100)],
+    });
+
+    const output = await renderDashboard(summary, 55, 20, true);
+    const lines = output.trimEnd().split('\n');
+
+    expect(output).toContain('Agent Exporter');
+    expect(output).not.toContain('Terminal too small');
+    expect(lines.length).toBeLessThanOrEqual(20);
+    expect(lines.every((line) => Bun.stringWidth(line) <= 55)).toBe(true);
+  });
+
+  it('caps long model legends into an Other bucket to stay within viewport height', async () => {
+    const modelRows = Array.from({length: 25}, (_, index) =>
+      createUsageRow(`model-${index + 1}`, 25 - index, 100),
+    );
+    const summary = createUsageSummary({
+      providerRows: [createUsageRow('anthropic', 100, 2500)],
+      modelRows,
+    });
+
+    const output = await renderDashboard(summary, 171, 50, true);
+    const lines = output.trimEnd().split('\n');
+
+    expect(output).toContain('Other (');
+    expect(lines.length).toBeLessThanOrEqual(50);
+  });
+
+  it('debounces rapid resize events and triggers onClearScreen once settled', async () => {
+    class ResizableStream extends CaptureStream {
+      override columns: number;
+      override rows: number;
+
+      constructor(columns: number, rows: number) {
+        super(columns, rows);
+        this.columns = columns;
+        this.rows = rows;
+      }
+    }
+
+    const stdout = new ResizableStream(120, 42);
+    let clearCount = 0;
+
+    const instance = render(
+      <Dashboard
+        summary={createUsageSummary({
+          modelRows: [createUsageRow('model-a', 1, 100)],
+        })}
+        rangeDescription="Today"
+        onRefresh={() => undefined}
+        onClearScreen={() => {
+          clearCount += 1;
+        }}
+        onExit={() => undefined}
+        lastUpdated={new Date('2026-08-25T12:00:00Z')}
+      />,
+      {
+        stdout: stdout as unknown as NodeJS.WriteStream,
+        stdin: new InputStream() as unknown as NodeJS.ReadStream,
+        interactive: false,
+        patchConsole: false,
+      },
+    );
+
+    await instance.waitUntilRenderFlush();
+
+    // Simulate rapid Ghostty Cmd+/- resize burst
+    stdout.columns = 90;
+    stdout.rows = 30;
+    stdout.emit('resize');
+    stdout.columns = 60;
+    stdout.rows = 22;
+    stdout.emit('resize');
+
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await instance.waitUntilRenderFlush();
+
+    instance.unmount();
+    await instance.waitUntilExit();
+    instance.cleanup();
+
+    expect(clearCount).toBe(1);
+    expect(stdout.output).not.toContain('Terminal too small');
+  });
+
+  it('places all 4 stat tables in a single row on wide terminals', async () => {
+    const summary = createUsageSummary({
+      harnessRows: [
+        {...createUsageRow('oh-my-pi', 4.57, 90_533_599, 398), providers: []},
+      ],
+      providerRows: [createUsageRow('opencode-go', 0.33, 24_976_113, 131)],
+      modelRows: [createUsageRow('deepseek-v4.1-flash', 0.33, 24_976_113, 131)],
+    });
+
+    const output = await renderDashboard(summary, 180, 40, true);
+    const headingLine = output
+      .split('\n')
+      .find((line) => line.includes('▸ Quick Stats'));
+
+    expect(headingLine).toBeDefined();
+    expect(headingLine).toContain('▸ Top Providers');
+    expect(headingLine).toContain('▸ Top Models');
+    expect(headingLine).toContain('▸ Top Harnesses');
   });
 });

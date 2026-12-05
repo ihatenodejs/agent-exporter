@@ -98,6 +98,7 @@ export class CodexAdapter implements UsageProviderAdapter {
 
           usageEntries.push({
             date,
+            harness: this.name,
             provider: 'codex',
             model: modelName,
             inputTokens: modelData.inputTokens,
