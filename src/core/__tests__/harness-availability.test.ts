@@ -51,6 +51,36 @@ describe('harness availability', () => {
     ).toBe(false);
   });
 
+  it('accepts vibe executable or discovered Mistral Vibe data for the mistral-vibe harness', () => {
+    expect(
+      isHarnessInstalled(
+        'mistral-vibe',
+        executableFinder('vibe'),
+        () => false,
+        () => false,
+        () => false,
+      ),
+    ).toBe(true);
+    expect(
+      isHarnessInstalled(
+        'mistral-vibe',
+        executableFinder(),
+        () => false,
+        () => false,
+        () => true,
+      ),
+    ).toBe(true);
+    expect(
+      isHarnessInstalled(
+        'mistral-vibe',
+        executableFinder(),
+        () => false,
+        () => false,
+        () => false,
+      ),
+    ).toBe(false);
+  });
+
   it('accepts ccusage or bunx for the CCUsage harness', () => {
     expect(isHarnessInstalled('ccusage', executableFinder('ccusage'))).toBe(
       true,

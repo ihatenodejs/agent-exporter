@@ -65,6 +65,7 @@ describe('harness CLI command', () => {
     expect(bare.stdout).toContain('  ccusage');
     expect(bare.stdout).toContain('  codex');
     expect(bare.stdout).toContain('  oh-my-pi');
+    expect(bare.stdout).toContain('  mistral-vibe');
     expect(bare.stdout).toContain(
       'Harness state is stored in the selected database.',
     );
@@ -89,6 +90,7 @@ describe('harness CLI command', () => {
         'ccusage',
         'codex',
         'oh-my-pi',
+        'mistral-vibe',
       ]) {
         expect(sync.stdout).not.toContain(`Syncing ${name}...`);
       }
@@ -158,7 +160,7 @@ describe('harness CLI command', () => {
 
         expect(retired.exitCode).not.toBe(0);
         expect(retired.stderr.trim()).toBe(
-          `Invalid harness: ${retiredName}. Expected one of: opencode, antigravity, ccusage, codex, oh-my-pi.`,
+          `Invalid harness: ${retiredName}. Expected one of: opencode, antigravity, ccusage, codex, oh-my-pi, mistral-vibe.`,
         );
       }
     } finally {
@@ -186,7 +188,7 @@ describe('harness CLI command', () => {
 
       expect(invalidName.exitCode).not.toBe(0);
       expect(invalidName.stderr.trim()).toBe(
-        'Invalid harness: invalid. Expected one of: opencode, antigravity, ccusage, codex, oh-my-pi.',
+        'Invalid harness: invalid. Expected one of: opencode, antigravity, ccusage, codex, oh-my-pi, mistral-vibe.',
       );
       expect(invalidState.exitCode).not.toBe(0);
       expect(invalidState.stderr.trim()).toBe(
