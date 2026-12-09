@@ -2,8 +2,9 @@ import {createHash} from 'crypto';
 import {existsSync, readdirSync, readFileSync} from 'fs';
 import {homedir} from 'os';
 import {join, parse, resolve} from 'path';
+import {pathToFileURL} from 'url';
 
-import {Database} from 'bun:sqlite';
+import {constants, Database} from 'bun:sqlite';
 import dayjs from 'dayjs';
 
 import {normalizeAndLogError} from '../core/error-utils';
@@ -417,7 +418,10 @@ export class AntigravityAdapter implements MessagesProviderAdapter {
   }
 
   protected openImmutableDatabase(databasePath: string): Database {
-    return new Database(`file:${databasePath}?immutable=1`, {readonly: true});
+    return new Database(
+      `${pathToFileURL(databasePath).href}?immutable=1`,
+      constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_URI,
+    );
   }
 
   private readConversationTables(databasePath: string): {
