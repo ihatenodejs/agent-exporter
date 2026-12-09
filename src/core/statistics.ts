@@ -1,8 +1,13 @@
+import {LOCAL_ANTIGRAVITY_PROVIDER} from '../providers/antigravity';
 import {generateCCUsageExport} from './aggregator';
 
 import type {CCUsageExport, DailyUsage, UnifiedMessage} from './types';
 
-const PROVIDER_ALIASES = new Map<string, string>([['openai', 'codex']]);
+const PROVIDER_ALIASES = new Map<string, string>([
+  ['openai', 'codex'],
+  ['google-antigravity', LOCAL_ANTIGRAVITY_PROVIDER],
+  ['antigravity', LOCAL_ANTIGRAVITY_PROVIDER],
+]);
 
 const getCanonicalProviderName = (provider: string): string => {
   const alias = PROVIDER_ALIASES.get(provider.toLowerCase());

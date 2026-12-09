@@ -219,4 +219,68 @@ describe('computeUsageSummary', () => {
       totalCost: 0.4,
     });
   });
+
+  it('groups google-antigravity and legacy antigravity under Antigravity (Local)', () => {
+    const messages: UnifiedMessage[] = [
+      {
+        id: 'ag-1',
+        sessionId: 's1',
+        harness: 'oh-my-pi',
+        provider: 'google-antigravity',
+        model: 'gemini-3.8-flash',
+        inputTokens: 100,
+        outputTokens: 50,
+        reasoningTokens: 0,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 0,
+        cost: 0.5,
+        timestamp: Date.UTC(2026, 11, 3),
+        date: '2026-12-03',
+      },
+      {
+        id: 'ag-2',
+        sessionId: 's2',
+        harness: 'antigravity',
+        provider: 'Antigravity (Local)',
+        model: 'gemini-3.8-flash',
+        inputTokens: 200,
+        outputTokens: 100,
+        reasoningTokens: 0,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 0,
+        cost: 1.0,
+        timestamp: Date.UTC(2026, 11, 4),
+        date: '2026-12-04',
+      },
+      {
+        id: 'ag-3',
+        sessionId: 's3',
+        harness: 'antigravity',
+        provider: 'Antigravity (goomsha123@gmail.com)',
+        model: 'gemini-4-hydrogen',
+        inputTokens: 50,
+        outputTokens: 25,
+        reasoningTokens: 0,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 0,
+        cost: 0.25,
+        timestamp: Date.UTC(2026, 11, 4),
+        date: '2026-12-04',
+      },
+    ];
+
+    const summary = computeUsageSummary(messages, []);
+
+    expect(summary.providerRows.map((p) => p.name)).toEqual([
+      'Antigravity (Local)',
+      'Antigravity (goomsha123@gmail.com)',
+    ]);
+    expect(summary.providerRows[0]).toMatchObject({
+      name: 'Antigravity (Local)',
+      messageCount: 2,
+      totalTokens: 450,
+      totalCost: 1.5,
+      activeDays: 2,
+    });
+  });
 });
