@@ -20,6 +20,7 @@ import {
 } from '../core/types';
 
 const OpenCodeDbMessageDataSchema = z.object({
+  role: z.string().optional(),
   model: z
     .object({
       id: z.string(),
@@ -53,24 +54,33 @@ const OpenCodeDbMessageDataSchema = z.object({
 interface OpenCodeDbMessageRow {
   id: string;
   session_id: string;
-  type: string;
   time_created: number;
   data: string;
+}
+
+interface OpenCodeDbReadResult {
+  supported: boolean;
+  messages: UnifiedMessage[];
 }
 
 export class OpenCodeAdapter implements MessagesProviderAdapter {
   name = 'opencode' as const;
   dataType = 'messages' as const;
   private readonly sourcePath?: string;
+  private readonly homeDir: string;
 
-  constructor(sourcePath?: string) {
+  constructor(sourcePath?: string, homeDir: string = homedir()) {
     this.sourcePath = sourcePath;
+    this.homeDir = homeDir;
   }
 
   async fetchMessages(): Promise<UnifiedMessage[]> {
-    const defaultDbPath = join(homedir(), '.local/share/opencode/opencode.db');
+    const defaultDbPath = join(
+      this.homeDir,
+      '.local/share/opencode/opencode.db',
+    );
     const defaultMessagesPath = join(
-      homedir(),
+      this.homeDir,
       '.local/share/opencode/storage/message',
     );
 
@@ -79,13 +89,16 @@ export class OpenCodeAdapter implements MessagesProviderAdapter {
         return [];
       }
       if (this.sourcePath.endsWith('.db')) {
-        return this.fetchMessagesFromDatabase(this.sourcePath);
+        return this.fetchMessagesFromDatabase(this.sourcePath).messages;
       }
       return this.fetchMessagesFromJsonDirectory(this.sourcePath);
     }
 
     if (pathExists(defaultDbPath)) {
-      return this.fetchMessagesFromDatabase(defaultDbPath);
+      const result = this.fetchMessagesFromDatabase(defaultDbPath);
+      if (result.supported) {
+        return result.messages;
+      }
     }
     if (pathExists(defaultMessagesPath)) {
       return this.fetchMessagesFromJsonDirectory(defaultMessagesPath);
@@ -93,26 +106,33 @@ export class OpenCodeAdapter implements MessagesProviderAdapter {
     return [];
   }
 
-  private fetchMessagesFromDatabase(dbPath: string): UnifiedMessage[] {
+  private fetchMessagesFromDatabase(dbPath: string): OpenCodeDbReadResult {
     const unifiedMessages: UnifiedMessage[] = [];
     let db: Database | undefined;
 
     try {
       db = new Database(dbPath, {readonly: true});
-      const tableExists = db
-        .prepare(
-          "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_message'",
-        )
-        .get();
-      if (!tableExists) {
-        return unifiedMessages;
+      const tableCheck = db.prepare(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+      );
+      const hasMessageTable = Boolean(tableCheck.get('message'));
+      const hasSessionMessageTable = Boolean(tableCheck.get('session_message'));
+      if (!hasMessageTable && !hasSessionMessageTable) {
+        return {supported: false, messages: unifiedMessages};
       }
 
-      const rows = db
-        .prepare(
-          "SELECT id, session_id, type, time_created, data FROM session_message WHERE type = 'assistant'",
-        )
-        .all() as OpenCodeDbMessageRow[];
+      const useV1MessageTable = hasMessageTable;
+      const rows = (
+        useV1MessageTable
+          ? db
+              .prepare('SELECT id, session_id, time_created, data FROM message')
+              .all()
+          : db
+              .prepare(
+                "SELECT id, session_id, time_created, data FROM session_message WHERE type = 'assistant'",
+              )
+              .all()
+      ) as OpenCodeDbMessageRow[];
 
       for (const row of rows) {
         let rawData: unknown;
@@ -124,11 +144,15 @@ export class OpenCodeAdapter implements MessagesProviderAdapter {
         }
 
         const parsed = OpenCodeDbMessageDataSchema.safeParse(rawData);
-        if (!parsed.success || !parsed.data.tokens) {
+        if (!parsed.success) {
           continue;
         }
 
         const data = parsed.data;
+        if (useV1MessageTable && data.role !== 'assistant') {
+          continue;
+        }
+
         const tokens = data.tokens;
         if (!tokens) {
           continue;
@@ -182,7 +206,7 @@ export class OpenCodeAdapter implements MessagesProviderAdapter {
       db?.close();
     }
 
-    return unifiedMessages;
+    return {supported: true, messages: unifiedMessages};
   }
 
   private async fetchMessagesFromJsonDirectory(

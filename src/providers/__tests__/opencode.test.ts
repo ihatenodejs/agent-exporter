@@ -222,4 +222,147 @@ describe('OpenCodeAdapter', () => {
       rmSync(tmpRoot, {recursive: true, force: true});
     }
   });
+
+  it('reads assistant messages from OpenCode v1 message table SQLite storage', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'opencode-v1-db-'));
+    const dbPath = join(tmpRoot, 'opencode.db');
+
+    try {
+      const db = new Database(dbPath);
+      try {
+        db.run(`
+          CREATE TABLE message (
+            id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            time_created INTEGER NOT NULL,
+            time_updated INTEGER NOT NULL,
+            data TEXT NOT NULL
+          )
+        `);
+        const insert = db.prepare(
+          'INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?)',
+        );
+        insert.run(
+          'msg_v1_assistant',
+          'ses_v1_1',
+          1_795_840_337_795,
+          1_795_840_340_779,
+          JSON.stringify({
+            role: 'assistant',
+            providerID: 'anthropic',
+            modelID: 'claude-3-sonnet',
+            tokens: {
+              input: 120,
+              output: 45,
+              reasoning: 10,
+              cache: {write: 6, read: 3},
+            },
+            cost: 0.42,
+            time: {
+              created: 1_795_840_337_795,
+              completed: 1_795_840_340_779,
+            },
+          }),
+        );
+        insert.run(
+          'msg_v1_user',
+          'ses_v1_1',
+          1_795_840_330_000,
+          1_795_840_330_000,
+          JSON.stringify({
+            role: 'user',
+            tokens: {
+              input: 999,
+              output: 999,
+            },
+          }),
+        );
+      } finally {
+        db.close();
+      }
+
+      const messages = await new OpenCodeAdapter(dbPath).fetchMessages();
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toEqual({
+        id: 'msg_v1_assistant',
+        sessionId: 'ses_v1_1',
+        harness: 'opencode',
+        provider: 'anthropic',
+        model: 'claude-3-sonnet',
+        inputTokens: 120,
+        outputTokens: 45,
+        reasoningTokens: 10,
+        cacheCreationTokens: 6,
+        cacheReadTokens: 3,
+        cost: 0.42,
+        timestamp: 1_795_840_340_779,
+        date: dayjs(1_795_840_340_779).format('YYYY-MM-DD'),
+      });
+    } finally {
+      rmSync(tmpRoot, {recursive: true, force: true});
+    }
+  });
+
+  it('falls back to storage/message when default opencode.db has no supported schema', async () => {
+    const tmpHome = mkdtempSync(join(tmpdir(), 'opencode-home-fallback-'));
+    const opencodeDir = join(tmpHome, '.local/share/opencode');
+    const dbPath = join(opencodeDir, 'opencode.db');
+    const messagesDir = join(opencodeDir, 'storage/message');
+
+    try {
+      mkdirSync(opencodeDir, {recursive: true});
+      const db = new Database(dbPath);
+      try {
+        db.run('CREATE TABLE unsupported_meta (id TEXT PRIMARY KEY)');
+      } finally {
+        db.close();
+      }
+
+      createOpencodeSession(messagesDir);
+
+      const messages = await new OpenCodeAdapter(
+        undefined,
+        tmpHome,
+      ).fetchMessages();
+      expect(messages).toHaveLength(1);
+      expect(messages[0]?.id).toBe('msg_assistant');
+    } finally {
+      rmSync(tmpHome, {recursive: true, force: true});
+    }
+  });
+
+  it('does not fall back to storage/message when default opencode.db has an empty supported schema', async () => {
+    const tmpHome = mkdtempSync(join(tmpdir(), 'opencode-home-empty-db-'));
+    const opencodeDir = join(tmpHome, '.local/share/opencode');
+    const dbPath = join(opencodeDir, 'opencode.db');
+    const messagesDir = join(opencodeDir, 'storage/message');
+
+    try {
+      mkdirSync(opencodeDir, {recursive: true});
+      const db = new Database(dbPath);
+      try {
+        db.run(`
+          CREATE TABLE message (
+            id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            time_created INTEGER NOT NULL,
+            time_updated INTEGER NOT NULL,
+            data TEXT NOT NULL
+          )
+        `);
+      } finally {
+        db.close();
+      }
+
+      createOpencodeSession(messagesDir);
+
+      const messages = await new OpenCodeAdapter(
+        undefined,
+        tmpHome,
+      ).fetchMessages();
+      expect(messages).toEqual([]);
+    } finally {
+      rmSync(tmpHome, {recursive: true, force: true});
+    }
+  });
 });
