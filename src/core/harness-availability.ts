@@ -1,6 +1,7 @@
 import {homedir} from 'os';
 import {join} from 'path';
 
+import {discoverAntigravitySources} from '../providers/antigravity';
 import {pathExists} from './fs-utils';
 
 export type ExecutableFinder = (executable: string) => string | null;
@@ -49,14 +50,20 @@ export const buildCCUsageCommand = (
     : ['bunx', 'ccusage', ...args];
 };
 
+export const hasAntigravityDataDirectory = (): boolean =>
+  discoverAntigravitySources().length > 0;
+
 export const isHarnessInstalled = (
   harness: string,
   find: ExecutableFinder = findExecutable,
   hasCodexData: () => boolean = hasCodexDataDirectory,
+  hasAntigravityData: () => boolean = hasAntigravityDataDirectory,
 ): boolean => {
   switch (harness) {
     case 'opencode':
       return Boolean(find('opencode'));
+    case 'antigravity':
+      return Boolean(find('agy')) || hasAntigravityData();
     case 'oh-my-pi':
       return Boolean(find('omp'));
     case 'ccusage':
