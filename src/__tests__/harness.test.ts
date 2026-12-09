@@ -29,7 +29,15 @@ const runCliWithoutHarnesses = async (
 ): Promise<{exitCode: number; stderr: string; stdout: string}> => {
   const child = Bun.spawn([process.execPath, 'src/cli.ts', ...arguments_], {
     cwd: process.cwd(),
-    env: {...process.env, PATH: ''},
+    env: {
+      ...process.env,
+      PATH: '',
+      HOME: '/nonexistent',
+      T3_USERDATA_DIR: '',
+      ANTIGRAVITY_APP_DATA_DIR: '',
+      GEMINI_HOME: '',
+      CODEX_HOME: '',
+    },
     stderr: 'pipe',
     stdout: 'pipe',
   });
@@ -53,6 +61,7 @@ describe('harness CLI command', () => {
     expect(bare.stdout).toBe(help.stdout);
     expect(bare.stdout).toContain('Supported harnesses (disabled by default):');
     expect(bare.stdout).toContain('  opencode');
+    expect(bare.stdout).toContain('  antigravity');
     expect(bare.stdout).toContain('  ccusage');
     expect(bare.stdout).toContain('  codex');
     expect(bare.stdout).toContain('  oh-my-pi');
@@ -74,7 +83,13 @@ describe('harness CLI command', () => {
 
       expect(sync.exitCode).toBe(0);
       expect(sync.stdout).toContain('Syncing data from all...');
-      for (const name of ['opencode', 'ccusage', 'codex', 'oh-my-pi']) {
+      for (const name of [
+        'opencode',
+        'antigravity',
+        'ccusage',
+        'codex',
+        'oh-my-pi',
+      ]) {
         expect(sync.stdout).not.toContain(`Syncing ${name}...`);
       }
       expect(sync.stderr).toBe('');
@@ -132,7 +147,7 @@ describe('harness CLI command', () => {
   it('rejects retired harnesses', async () => {
     const databasePath = await createTemporaryDatabasePath();
     try {
-      for (const retiredName of ['gemini', 'qwen', 'antigravity']) {
+      for (const retiredName of ['gemini', 'qwen']) {
         const retired = await runCli(
           'harness',
           retiredName,
@@ -143,7 +158,7 @@ describe('harness CLI command', () => {
 
         expect(retired.exitCode).not.toBe(0);
         expect(retired.stderr.trim()).toBe(
-          `Invalid harness: ${retiredName}. Expected one of: opencode, ccusage, codex, oh-my-pi.`,
+          `Invalid harness: ${retiredName}. Expected one of: opencode, antigravity, ccusage, codex, oh-my-pi.`,
         );
       }
     } finally {
@@ -171,7 +186,7 @@ describe('harness CLI command', () => {
 
       expect(invalidName.exitCode).not.toBe(0);
       expect(invalidName.stderr.trim()).toBe(
-        'Invalid harness: invalid. Expected one of: opencode, ccusage, codex, oh-my-pi.',
+        'Invalid harness: invalid. Expected one of: opencode, antigravity, ccusage, codex, oh-my-pi.',
       );
       expect(invalidState.exitCode).not.toBe(0);
       expect(invalidState.stderr.trim()).toBe(

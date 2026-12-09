@@ -24,6 +24,33 @@ describe('harness availability', () => {
     expect(isHarnessInstalled(harness, executableFinder())).toBe(false);
   });
 
+  it('accepts agy executable or discovered Antigravity data for the Antigravity harness', () => {
+    expect(
+      isHarnessInstalled(
+        'antigravity',
+        executableFinder('agy'),
+        () => false,
+        () => false,
+      ),
+    ).toBe(true);
+    expect(
+      isHarnessInstalled(
+        'antigravity',
+        executableFinder(),
+        () => false,
+        () => true,
+      ),
+    ).toBe(true);
+    expect(
+      isHarnessInstalled(
+        'antigravity',
+        executableFinder(),
+        () => false,
+        () => false,
+      ),
+    ).toBe(false);
+  });
+
   it('accepts ccusage or bunx for the CCUsage harness', () => {
     expect(isHarnessInstalled('ccusage', executableFinder('ccusage'))).toBe(
       true,

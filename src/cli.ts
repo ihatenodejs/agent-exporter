@@ -28,6 +28,7 @@ import {DatabaseManager} from './database/manager';
 import {initializeDatabase} from './database/schema';
 import {CCUsageExporter} from './exporters/ccusage';
 import {JSONExporter} from './exporters/json';
+import {AntigravityAdapter} from './providers/antigravity';
 import {
   CCUsageAdapter,
   CCUsageExportSchema,
@@ -43,7 +44,13 @@ const program = new Command();
 
 const DEFAULT_DB_PATH = join(homedir(), '.agent-exporter.db');
 
-const HARNESS_NAMES = ['opencode', 'ccusage', 'codex', 'oh-my-pi'] as const;
+const HARNESS_NAMES = [
+  'opencode',
+  'antigravity',
+  'ccusage',
+  'codex',
+  'oh-my-pi',
+] as const;
 
 type HarnessName = (typeof HARNESS_NAMES)[number];
 type ProviderOption = HarnessName | 'all';
@@ -82,6 +89,7 @@ interface RangeCommandOptions extends StatsCommandOptions {
 
 const createProviderAdapter: Record<HarnessName, () => ProviderAdapter> = {
   opencode: () => new OpenCodeAdapter(),
+  antigravity: () => new AntigravityAdapter(),
   ccusage: () => new CCUsageAdapter(),
   codex: () => new CodexAdapter(),
   'oh-my-pi': () => new OhMyPiAdapter(),
@@ -255,6 +263,7 @@ const harnessCommand = program
     `
 Supported harnesses (disabled by default):
   opencode
+  antigravity
   ccusage
   codex
   oh-my-pi
@@ -310,7 +319,7 @@ program
   .description('Sync data from providers to database')
   .option(
     '-p, --provider <provider>',
-    'Provider to sync (opencode, ccusage, codex, oh-my-pi, or all)',
+    'Provider to sync (opencode, antigravity, ccusage, codex, oh-my-pi, or all)',
     'all',
   )
   .option('-d, --db <path>', 'Database path', DEFAULT_DB_PATH)
