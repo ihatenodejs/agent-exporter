@@ -140,5 +140,193 @@ describe('computeUsageSummary', () => {
       totalTokens: 280,
       totalCost: 0.5,
     });
+    expect(summary.harnessRows).toEqual([]);
+  });
+
+  it('aggregates harness totals and per-harness provider breakdowns', () => {
+    const messages: UnifiedMessage[] = [
+      {
+        id: 'h1',
+        sessionId: 's1',
+        harness: 'oh-my-pi',
+        provider: 'opencode-go',
+        model: 'deepseek-v4.1-flash',
+        inputTokens: 1000,
+        outputTokens: 200,
+        reasoningTokens: 0,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 500,
+        cost: 0.3,
+        timestamp: Date.UTC(2026, 11, 3),
+        date: '2026-12-03',
+      },
+      {
+        id: 'h2',
+        sessionId: 's1',
+        harness: 'oh-my-pi',
+        provider: 'openai-codex',
+        model: 'gpt-6.1-terra',
+        inputTokens: 500,
+        outputTokens: 100,
+        reasoningTokens: 0,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 0,
+        cost: 1.2,
+        timestamp: Date.UTC(2026, 11, 3),
+        date: '2026-12-03',
+      },
+      {
+        id: 'h3',
+        sessionId: 's2',
+        harness: 'opencode',
+        provider: 'opencode-go',
+        model: 'deepseek-v4.1-flash',
+        inputTokens: 200,
+        outputTokens: 50,
+        reasoningTokens: 0,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 0,
+        cost: 0.1,
+        timestamp: Date.UTC(2026, 11, 3),
+        date: '2026-12-03',
+      },
+    ];
+
+    const summary = computeUsageSummary(messages, []);
+
+    expect(summary.harnessRows.map((row) => row.name)).toEqual([
+      'oh-my-pi',
+      'opencode',
+    ]);
+    expect(summary.harnessRows[0]).toMatchObject({
+      name: 'oh-my-pi',
+      messageCount: 2,
+      totalTokens: 2300,
+      totalCost: 1.5,
+      activeDays: 1,
+    });
+    expect(summary.harnessRows[0]?.providers.map((p) => p.name)).toEqual([
+      'openai-codex',
+      'opencode-go',
+    ]);
+    expect(summary.providerRows.map((p) => p.name)).toEqual([
+      'openai-codex',
+      'opencode-go',
+    ]);
+    expect(summary.providerRows[1]).toMatchObject({
+      name: 'opencode-go',
+      messageCount: 2,
+      totalCost: 0.4,
+    });
+  });
+
+  it('groups google-antigravity and legacy antigravity under Antigravity (Local)', () => {
+    const messages: UnifiedMessage[] = [
+      {
+        id: 'ag-1',
+        sessionId: 's1',
+        harness: 'oh-my-pi',
+        provider: 'google-antigravity',
+        model: 'gemini-3.8-flash',
+        inputTokens: 100,
+        outputTokens: 50,
+        reasoningTokens: 0,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 0,
+        cost: 0.5,
+        timestamp: Date.UTC(2026, 11, 3),
+        date: '2026-12-03',
+      },
+      {
+        id: 'ag-2',
+        sessionId: 's2',
+        harness: 'antigravity',
+        provider: 'Antigravity (Local)',
+        model: 'gemini-3.8-flash',
+        inputTokens: 200,
+        outputTokens: 100,
+        reasoningTokens: 0,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 0,
+        cost: 1.0,
+        timestamp: Date.UTC(2026, 11, 4),
+        date: '2026-12-04',
+      },
+      {
+        id: 'ag-3',
+        sessionId: 's3',
+        harness: 'antigravity',
+        provider: 'Antigravity (goomsha123@gmail.com)',
+        model: 'gemini-4-hydrogen',
+        inputTokens: 50,
+        outputTokens: 25,
+        reasoningTokens: 0,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 0,
+        cost: 0.25,
+        timestamp: Date.UTC(2026, 11, 4),
+        date: '2026-12-04',
+      },
+    ];
+
+    const summary = computeUsageSummary(messages, []);
+
+    expect(summary.providerRows.map((p) => p.name)).toEqual([
+      'Antigravity (Local)',
+      'Antigravity (goomsha123@gmail.com)',
+    ]);
+    expect(summary.providerRows[0]).toMatchObject({
+      name: 'Antigravity (Local)',
+      messageCount: 2,
+      totalTokens: 450,
+      totalCost: 1.5,
+      activeDays: 2,
+    });
+  });
+
+  it('groups mistral from oh-my-pi and mistral-vibe under Mistral Vibe', () => {
+    const messages: UnifiedMessage[] = [
+      {
+        id: 'mv-1',
+        sessionId: 's1',
+        harness: 'oh-my-pi',
+        provider: 'mistral',
+        model: 'mistral-large-4-0',
+        inputTokens: 100,
+        outputTokens: 50,
+        reasoningTokens: 0,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 0,
+        cost: 0.4,
+        timestamp: Date.UTC(2026, 11, 8),
+        date: '2026-12-08',
+      },
+      {
+        id: 'mv-2',
+        sessionId: 's2',
+        harness: 'mistral-vibe',
+        provider: 'Mistral Vibe',
+        model: 'deepseek-v4-1-flash-1017',
+        inputTokens: 200,
+        outputTokens: 100,
+        reasoningTokens: 0,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 0,
+        cost: 0.6,
+        timestamp: Date.UTC(2026, 11, 9),
+        date: '2026-12-09',
+      },
+    ];
+
+    const summary = computeUsageSummary(messages, []);
+
+    expect(summary.providerRows).toHaveLength(1);
+    expect(summary.providerRows[0]).toMatchObject({
+      name: 'Mistral Vibe',
+      messageCount: 2,
+      totalTokens: 450,
+      totalCost: 1.0,
+      activeDays: 2,
+    });
   });
 });

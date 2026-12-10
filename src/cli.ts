@@ -28,12 +28,14 @@ import {DatabaseManager} from './database/manager';
 import {initializeDatabase} from './database/schema';
 import {CCUsageExporter} from './exporters/ccusage';
 import {JSONExporter} from './exporters/json';
+import {AntigravityAdapter} from './providers/antigravity';
 import {
   CCUsageAdapter,
   CCUsageExportSchema,
   convertCcUsageExportToMessages,
 } from './providers/ccusage';
 import {CodexAdapter} from './providers/codex';
+import {MistralVibeAdapter} from './providers/mistral-vibe';
 import {OhMyPiAdapter} from './providers/oh-my-pi';
 import {OpenCodeAdapter} from './providers/opencode';
 
@@ -43,7 +45,14 @@ const program = new Command();
 
 const DEFAULT_DB_PATH = join(homedir(), '.agent-exporter.db');
 
-const HARNESS_NAMES = ['opencode', 'ccusage', 'codex', 'oh-my-pi'] as const;
+const HARNESS_NAMES = [
+  'opencode',
+  'antigravity',
+  'ccusage',
+  'codex',
+  'oh-my-pi',
+  'mistral-vibe',
+] as const;
 
 type HarnessName = (typeof HARNESS_NAMES)[number];
 type ProviderOption = HarnessName | 'all';
@@ -82,9 +91,11 @@ interface RangeCommandOptions extends StatsCommandOptions {
 
 const createProviderAdapter: Record<HarnessName, () => ProviderAdapter> = {
   opencode: () => new OpenCodeAdapter(),
+  antigravity: () => new AntigravityAdapter(),
   ccusage: () => new CCUsageAdapter(),
   codex: () => new CodexAdapter(),
   'oh-my-pi': () => new OhMyPiAdapter(),
+  'mistral-vibe': () => new MistralVibeAdapter(),
 };
 
 const logError = (context: string, value: unknown): void => {
@@ -211,6 +222,7 @@ const transformUsageEntriesToMessages = (
     const message: UnifiedMessage = {
       id: `${adapter.name}-${entry.provider}-${entry.date}-${entry.model}`,
       sessionId: `${adapter.name}-session-${entry.date}`,
+      harness: entry.harness ?? adapter.name,
       provider: entry.provider,
       model: entry.model,
       inputTokens: entry.inputTokens,
@@ -254,9 +266,11 @@ const harnessCommand = program
     `
 Supported harnesses (disabled by default):
   opencode
+  antigravity
   ccusage
   codex
   oh-my-pi
+  mistral-vibe
 
 Harness state is stored in the selected database.
 
@@ -309,7 +323,7 @@ program
   .description('Sync data from providers to database')
   .option(
     '-p, --provider <provider>',
-    'Provider to sync (opencode, ccusage, codex, oh-my-pi, or all)',
+    'Provider to sync (opencode, antigravity, ccusage, codex, oh-my-pi, mistral-vibe, or all)',
     'all',
   )
   .option('-d, --db <path>', 'Database path', DEFAULT_DB_PATH)
@@ -622,12 +636,6 @@ async function displayDashboard(
 ): Promise<void> {
   let dbManager: DatabaseManager | undefined;
 
-  if (process.stdout.isTTY) {
-    process.stdout.write('\x1B[2J\x1B[3J\x1B[H');
-  } else {
-    console.clear();
-  }
-
   try {
     const db = initializeDatabase(dbPath);
     dbManager = new DatabaseManager(db);
@@ -767,6 +775,8 @@ async function displayDashboard(
     const {DashboardContainer} = await import('./ui/DashboardContainer');
     const {render} = await import('ink');
 
+    const clearHolder: {clear?: () => void} = {};
+
     const renderResult = render(
       React.createElement(DashboardContainer, {
         getRangeDescription: getCurrentRangeDescription,
@@ -775,11 +785,25 @@ async function displayDashboard(
         onPeriodChange: updatePeriod,
         onPeriodNavigate: navigatePeriod,
         currentPeriod,
+        onClearScreen: () => {
+          clearHolder.clear?.();
+        },
         onExit: () => {
           // Clean up will happen in finally block
         },
       }),
+      {
+        alternateScreen: true,
+        incrementalRendering: true,
+      },
     );
+
+    clearHolder.clear = () => {
+      renderResult.clear();
+      if (process.stdout.isTTY) {
+        process.stdout.write('\x1B[?2026h\x1B[2J\x1B[H\x1B[?2026l');
+      }
+    };
 
     await renderResult.waitUntilExit();
   } catch (error: unknown) {

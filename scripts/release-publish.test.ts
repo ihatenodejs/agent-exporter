@@ -641,6 +641,40 @@ describe('release publication', () => {
     expect(gh.pullRequests).toHaveLength(1);
   });
 
+  test('records and pushes the semantic-release channel note for dev releases', async () => {
+    const scenario = await createScenario({channel: 'dev'});
+
+    const first = await publishOrRecoverRelease(scenario.request, {
+      run: scenario.run,
+    });
+    expect(first.skipped).toBe(false);
+    expect(first.actions).toContain(`note:recorded v${scenario.version}`);
+    expect(
+      scenario.git([
+        'ls-remote',
+        'origin',
+        `refs/notes/semantic-release-v${scenario.version}`,
+      ]),
+    ).toContain(`refs/notes/semantic-release-v${scenario.version}`);
+    expect(
+      scenario
+        .git([
+          'notes',
+          '--ref',
+          `semantic-release-v${scenario.version}`,
+          'show',
+          scenario.sourceSha,
+        ])
+        .trim(),
+    ).toBe('{"channels":["dev"]}');
+
+    const second = await publishOrRecoverRelease(scenario.retry(), {
+      run: scenario.run,
+    });
+    expect(second.skipped).toBe(true);
+    expect(second.actions).toContain(`note:verified v${scenario.version}`);
+  });
+
   test('a failure after the tag resumes from the tag without a second version', async () => {
     const scenario = await createScenario({channel: 'stable'});
     scenario.failure.failNext(isNpmPublish);
@@ -735,6 +769,18 @@ describe('release publication', () => {
     expect(
       scenario.git(['show', `${scenario.branchTip()}:CHANGELOG.md`]),
     ).toContain(RELEASE_NOTES.split('\n')[0]);
+  });
+
+  test('the metadata commit stays verifiable for the backmerge pull request', async () => {
+    const scenario = await createScenario({channel: 'stable'});
+
+    await publishOrRecoverRelease(scenario.request, {run: scenario.run});
+
+    const subject = scenario
+      .git(['log', '-1', '--format=%s', scenario.branchTip()])
+      .trim();
+    expect(subject).toBe(`chore(release): sync v${scenario.version} metadata`);
+    expect(subject).not.toMatch(/\[(?:skip ci|ci skip|no ci|skip actions)\]/i);
   });
 
   test('a complete release is a no-op on retry', async () => {
@@ -927,6 +973,23 @@ describe('release publication', () => {
       join(scenario.stateDirectory, 'npm.json'),
     ).catch(() => undefined);
     expect(npmState).toBeUndefined();
+  });
+});
+
+describe('release workflow trigger', () => {
+  test('ignores a metadata-only push to a release branch', async () => {
+    const raw = await readFile(
+      join(import.meta.dir, '..', '.github', 'workflows', 'release.yml'),
+      'utf8',
+    );
+    const workflow = Bun.YAML.parse(raw) as Record<string, unknown>;
+    const triggers = (workflow.on ?? workflow.true) as Record<string, unknown>;
+    const push = triggers.push as {
+      branches?: string[];
+      'paths-ignore'?: string[];
+    };
+    expect(push.branches).toEqual(['release/main', 'release/dev']);
+    expect(push['paths-ignore']).toEqual(['CHANGELOG.md', 'package.json']);
   });
 });
 

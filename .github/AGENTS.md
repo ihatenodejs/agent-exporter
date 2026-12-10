@@ -29,6 +29,10 @@ that apply to everything under `.github/`.
 - Dependabot updates the pinned SHA and the version comment together. Review
   the resolved SHA against the release notes before merging, and never replace
   a pin with a floating tag to make a red workflow green.
+- A green pull request does not exercise `release.yml`, which only runs on a
+  release branch. A pin bump or step change there is proven by the next release
+  run, so verify the changed step during that release rather than treating CI
+  as coverage.
 - The audit's workflow check is a schema and YAML validation pass, not a
   substitute for actionlint. Install actionlint locally when you change
   workflow logic; the audit skips it gracefully when it is missing.
