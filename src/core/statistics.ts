@@ -1,4 +1,5 @@
 import {LOCAL_ANTIGRAVITY_PROVIDER} from '../providers/antigravity';
+import {MISTRAL_VIBE_PROVIDER} from '../providers/mistral-vibe';
 import {generateCCUsageExport} from './aggregator';
 
 import type {CCUsageExport, DailyUsage, UnifiedMessage} from './types';
@@ -7,6 +8,8 @@ const PROVIDER_ALIASES = new Map<string, string>([
   ['openai', 'codex'],
   ['google-antigravity', LOCAL_ANTIGRAVITY_PROVIDER],
   ['antigravity', LOCAL_ANTIGRAVITY_PROVIDER],
+  ['mistral', MISTRAL_VIBE_PROVIDER],
+  ['mistral-vibe', MISTRAL_VIBE_PROVIDER],
 ]);
 
 const getCanonicalProviderName = (provider: string): string => {

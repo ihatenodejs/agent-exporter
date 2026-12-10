@@ -65,6 +65,7 @@ As I do not use all of these harnesses, I cannot maintain all of them at once. P
 - OpenCode
 - Codex (via `ccusage codex`)
 - Claude Code (via `ccusage`)
+- Mistral Vibe (`vibe` CLI and T3 Code ACP)
 
 ### Discontinued
 

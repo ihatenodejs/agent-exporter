@@ -35,6 +35,7 @@ import {
   convertCcUsageExportToMessages,
 } from './providers/ccusage';
 import {CodexAdapter} from './providers/codex';
+import {MistralVibeAdapter} from './providers/mistral-vibe';
 import {OhMyPiAdapter} from './providers/oh-my-pi';
 import {OpenCodeAdapter} from './providers/opencode';
 
@@ -50,6 +51,7 @@ const HARNESS_NAMES = [
   'ccusage',
   'codex',
   'oh-my-pi',
+  'mistral-vibe',
 ] as const;
 
 type HarnessName = (typeof HARNESS_NAMES)[number];
@@ -93,6 +95,7 @@ const createProviderAdapter: Record<HarnessName, () => ProviderAdapter> = {
   ccusage: () => new CCUsageAdapter(),
   codex: () => new CodexAdapter(),
   'oh-my-pi': () => new OhMyPiAdapter(),
+  'mistral-vibe': () => new MistralVibeAdapter(),
 };
 
 const logError = (context: string, value: unknown): void => {
@@ -267,6 +270,7 @@ Supported harnesses (disabled by default):
   ccusage
   codex
   oh-my-pi
+  mistral-vibe
 
 Harness state is stored in the selected database.
 
@@ -319,7 +323,7 @@ program
   .description('Sync data from providers to database')
   .option(
     '-p, --provider <provider>',
-    'Provider to sync (opencode, antigravity, ccusage, codex, oh-my-pi, or all)',
+    'Provider to sync (opencode, antigravity, ccusage, codex, oh-my-pi, mistral-vibe, or all)',
     'all',
   )
   .option('-d, --db <path>', 'Database path', DEFAULT_DB_PATH)

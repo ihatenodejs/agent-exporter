@@ -283,4 +283,50 @@ describe('computeUsageSummary', () => {
       activeDays: 2,
     });
   });
+
+  it('groups mistral from oh-my-pi and mistral-vibe under Mistral Vibe', () => {
+    const messages: UnifiedMessage[] = [
+      {
+        id: 'mv-1',
+        sessionId: 's1',
+        harness: 'oh-my-pi',
+        provider: 'mistral',
+        model: 'mistral-large-4-0',
+        inputTokens: 100,
+        outputTokens: 50,
+        reasoningTokens: 0,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 0,
+        cost: 0.4,
+        timestamp: Date.UTC(2026, 11, 8),
+        date: '2026-12-08',
+      },
+      {
+        id: 'mv-2',
+        sessionId: 's2',
+        harness: 'mistral-vibe',
+        provider: 'Mistral Vibe',
+        model: 'deepseek-v4-1-flash-1017',
+        inputTokens: 200,
+        outputTokens: 100,
+        reasoningTokens: 0,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 0,
+        cost: 0.6,
+        timestamp: Date.UTC(2026, 11, 9),
+        date: '2026-12-09',
+      },
+    ];
+
+    const summary = computeUsageSummary(messages, []);
+
+    expect(summary.providerRows).toHaveLength(1);
+    expect(summary.providerRows[0]).toMatchObject({
+      name: 'Mistral Vibe',
+      messageCount: 2,
+      totalTokens: 450,
+      totalCost: 1.0,
+      activeDays: 2,
+    });
+  });
 });
