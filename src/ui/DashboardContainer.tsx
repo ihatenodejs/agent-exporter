@@ -12,6 +12,7 @@ import type {ReactElement} from 'react';
 interface DashboardContainerProps {
   readonly getRangeDescription: () => string;
   readonly useRawLabels?: boolean;
+  readonly projectFilter?: string;
   readonly fetchData: (
     isManualRefresh?: boolean,
     refreshIntervalSeconds?: number,
@@ -33,6 +34,7 @@ interface DashboardContainerProps {
 export const DashboardContainer = ({
   getRangeDescription,
   useRawLabels = false,
+  projectFilter,
   fetchData,
   onPeriodChange,
   onPeriodNavigate,
@@ -144,6 +146,7 @@ export const DashboardContainer = ({
     summary: data.summary,
     rangeDescription: currentRangeDescription,
     useRawLabels,
+    projectFilter,
     onRefresh: handleRefresh,
     onPeriodChange: handlePeriodChange,
     onPeriodNavigate: handlePeriodNavigate,

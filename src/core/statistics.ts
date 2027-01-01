@@ -36,6 +36,7 @@ export interface HarnessUsageRow extends AggregatedUsageRow {
 export interface UsageSummary {
   totals: CCUsageExport['totals'];
   harnessRows: HarnessUsageRow[];
+  projectRows: AggregatedUsageRow[];
   providerRows: AggregatedUsageRow[];
   modelRows: AggregatedUsageRow[];
   messageCount: number;
@@ -143,16 +144,23 @@ export function computeUsageSummary(
   >();
   const providerMap = new Map<string, AggregatedUsageRow>();
   const modelMap = new Map<string, AggregatedUsageRow>();
+  const projectMap = new Map<string, AggregatedUsageRow>();
   const providerDayTracker = new Map<string, Set<string>>();
   const modelDayTracker = new Map<string, Set<string>>();
+  const projectDayTracker = new Map<string, Set<string>>();
 
   for (const message of messages) {
     const providerName = getCanonicalProviderName(message.provider);
     const modelName = message.model;
     const harnessName = message.harness?.trim();
+    const projectName = message.project?.trim();
 
     trackMessageInMap(providerMap, providerDayTracker, providerName, message);
     trackMessageInMap(modelMap, modelDayTracker, modelName, message);
+
+    if (projectName) {
+      trackMessageInMap(projectMap, projectDayTracker, projectName, message);
+    }
 
     if (harnessName) {
       trackMessageInMap(harnessMap, harnessDayTracker, harnessName, message);
@@ -188,6 +196,7 @@ export function computeUsageSummary(
   });
   const providerRows = mapToSortedRows(providerMap, providerDayTracker);
   const modelRows = mapToSortedRows(modelMap, modelDayTracker);
+  const projectRows = mapToSortedRows(projectMap, projectDayTracker);
 
   const exportData = generateCCUsageExport(dailyUsage);
   const totals = exportData.totals;
@@ -201,6 +210,7 @@ export function computeUsageSummary(
   return {
     totals,
     harnessRows,
+    projectRows,
     providerRows,
     modelRows,
     messageCount: messages.length,

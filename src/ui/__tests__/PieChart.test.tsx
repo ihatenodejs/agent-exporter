@@ -266,6 +266,42 @@ describe('PieChart', () => {
     expect(visible).toContain('■ Output 30% 600K');
   });
 
+  it('bounds a fitted right legend and truncates only wide labels', () => {
+    const output = renderToString(
+      <PieChart
+        width={32}
+        title="Split"
+        slices={[
+          {
+            label: 'Alpha\nvery-long\tproject-name',
+            value: 1,
+            formattedValue: '1.4M',
+          },
+          {
+            label: 'Beta-very-long-project-name',
+            value: 1,
+          },
+        ]}
+        showLegend
+        showPercentages
+        fitLegend
+      />,
+      {columns: 32},
+    );
+    const lines = visibleLines(output);
+    const legendLines = lines.filter((line) => line.includes('■'));
+
+    expect(lines[0]).toContain('Split');
+    expect(lines).toHaveLength(8);
+    expect(lines.every((line) => Bun.stringWidth(line) <= 32)).toBe(true);
+    expect(legendLines).toHaveLength(2);
+    expect(legendLines.every((line) => line.includes('50%'))).toBe(true);
+    expect(
+      legendLines.some((line) => line.includes('1.4M') && line.includes('Al')),
+    ).toBe(true);
+    expect(lines.some((line) => line.includes('…'))).toBe(true);
+  });
+
   it('left-aligns title and chart content when align is left', () => {
     const output = renderToString(
       <PieChart

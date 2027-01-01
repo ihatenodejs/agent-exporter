@@ -32,6 +32,7 @@ export interface UnifiedMessage {
   id: string;
   sessionId: string;
   harness?: string;
+  project?: string;
   provider: string;
   model: string;
   inputTokens: number;

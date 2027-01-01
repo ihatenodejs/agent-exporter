@@ -1,4 +1,11 @@
-import {copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'fs';
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'fs';
 import {tmpdir} from 'os';
 import {join} from 'path';
 
@@ -27,6 +34,23 @@ const createZeroCostCatalogSession = (root: string): void => {
       '{"type":"session","id":"omp-catalog-1"}',
       '{"type":"message","id":"omp-catalog-message-1","timestamp":"2023-11-14T22:13:20.000Z","message":{"role":"assistant","provider":"google-antigravity","model":"gemini-3.6-flash","timestamp":1700000000000,"usage":{"input":1000000,"output":1000000,"cacheWrite":0,"cacheRead":1000000,"totalTokens":3000000,"cost":{"total":0}}}}',
     ].join('\n'),
+  );
+};
+
+const createProjectSession = (
+  root: string,
+  sessionDirectory: string,
+  cwd: string,
+): void => {
+  const directory = join(root, sessionDirectory);
+  mkdirSync(directory, {recursive: true});
+  writeFileSync(
+    join(directory, '2026-12-03_omp-project.jsonl'),
+    [
+      JSON.stringify({type: 'session', id: 'omp-project-session-1', cwd}),
+      '{"type":"message","id":"omp-project-message-1","timestamp":"2026-12-03T10:00:00.000Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","timestamp":1796292000000,"usage":{"input":10,"output":20,"cacheWrite":0,"cacheRead":0,"totalTokens":30,"cost":{"total":1.5}}}}',
+    ].join('\n'),
+    'utf8',
   );
 };
 
@@ -70,6 +94,79 @@ describe('OhMyPiAdapter', () => {
         timestamp: 1_700_000_000_000,
         date: '2023-11-14',
       });
+    } finally {
+      rmSync(tempRoot, {recursive: true, force: true});
+    }
+  });
+
+  it('omits project when the session header has no cwd', async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), 'oh-my-pi-sessions-'));
+    try {
+      createOhMyPiSession(tempRoot);
+
+      const messages = await new OhMyPiAdapter(tempRoot).fetchMessages();
+
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).not.toHaveProperty('project');
+    } finally {
+      rmSync(tempRoot, {recursive: true, force: true});
+    }
+  });
+
+  it('resolves header cwd to the git repository root from nested subdirectories', async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), 'oh-my-pi-sessions-'));
+    try {
+      const repo = join(tempRoot, 'repo');
+      const nested = join(repo, 'src', 'nested');
+      mkdirSync(join(repo, '.git'), {recursive: true});
+      mkdirSync(nested, {recursive: true});
+      createProjectSession(tempRoot, '-project-subdir', nested);
+
+      const messages = await new OhMyPiAdapter(tempRoot).fetchMessages();
+
+      expect(messages).toHaveLength(1);
+      expect(messages[0]?.project).toBe(realpathSync(repo));
+    } finally {
+      rmSync(tempRoot, {recursive: true, force: true});
+    }
+  });
+
+  it('resolves header cwd inside a linked git worktree to the main repository root', async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), 'oh-my-pi-sessions-'));
+    try {
+      const mainRepo = join(tempRoot, 'main');
+      const worktreeGitDir = join(mainRepo, '.git', 'worktrees', 'feature');
+      mkdirSync(worktreeGitDir, {recursive: true});
+      writeFileSync(join(worktreeGitDir, 'commondir'), '../..\n', 'utf8');
+      const worktree = join(tempRoot, 'worktree');
+      const nested = join(worktree, 'src', 'nested');
+      mkdirSync(nested, {recursive: true});
+      writeFileSync(
+        join(worktree, '.git'),
+        `gitdir: ${worktreeGitDir}\n`,
+        'utf8',
+      );
+      createProjectSession(tempRoot, '-project-worktree', nested);
+
+      const messages = await new OhMyPiAdapter(tempRoot).fetchMessages();
+
+      expect(messages).toHaveLength(1);
+      expect(messages[0]?.project).toBe(realpathSync(mainRepo));
+    } finally {
+      rmSync(tempRoot, {recursive: true, force: true});
+    }
+  });
+
+  it('falls back to the normalized cwd when it does not exist on disk', async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), 'oh-my-pi-sessions-'));
+    try {
+      const missing = join(tempRoot, 'missing', 'deep');
+      createProjectSession(tempRoot, '-project-missing', `${missing}/`);
+
+      const messages = await new OhMyPiAdapter(tempRoot).fetchMessages();
+
+      expect(messages).toHaveLength(1);
+      expect(messages[0]?.project).toBe(missing);
     } finally {
       rmSync(tempRoot, {recursive: true, force: true});
     }

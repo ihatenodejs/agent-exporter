@@ -80,6 +80,7 @@ type JsonCommandOptions = ExportCommandOptions;
 
 interface StatsCommandOptions extends DatabaseOption {
   readonly provider?: string;
+  readonly project?: string;
   readonly useRawLabels?: boolean;
   readonly showHidden?: boolean;
 }
@@ -176,11 +177,13 @@ const loadUsageSummary = (
   startDate: string,
   endDate: string,
   provider?: string,
+  project?: string,
 ): UsageSummary => {
   const messages = dbManager.getMessagesByDateRange(
     startDate,
     endDate,
     provider,
+    project,
   );
   const dailyUsage = aggregateMessagesByDailyUsage(messages);
   const normalizedDailyUsage = fillMissingDates(dailyUsage, startDate, endDate);
@@ -593,6 +596,7 @@ async function displayStats(
   useRawLabels = false,
   showHidden = false,
   provider?: string,
+  project?: string,
 ): Promise<void> {
   let dbManager: DatabaseManager | undefined;
 
@@ -601,7 +605,13 @@ async function displayStats(
     dbManager = new DatabaseManager(db);
 
     const rangeDescription = getDateRangeDescription(startDate, endDate);
-    const summary = loadUsageSummary(dbManager, startDate, endDate, provider);
+    const summary = loadUsageSummary(
+      dbManager,
+      startDate,
+      endDate,
+      provider,
+      project,
+    );
 
     const {StatsApp} = await import('./ui/stats-app');
     const {render} = await import('ink');
@@ -612,6 +622,7 @@ async function displayStats(
         rangeDescription,
         useRawLabels,
         showHidden,
+        projectFilter: project,
       }),
     );
 
@@ -633,6 +644,7 @@ async function displayDashboard(
   dbPath: string,
   useRawLabels = false,
   provider?: string,
+  project?: string,
 ): Promise<void> {
   let dbManager: DatabaseManager | undefined;
 
@@ -661,7 +673,7 @@ async function displayDashboard(
         currentStartDate,
         direction,
       );
-      const dateBounds = dbManager?.getMessageDateBounds(provider);
+      const dateBounds = dbManager?.getMessageDateBounds(provider, project);
 
       if (
         !dateBounds ||
@@ -682,8 +694,9 @@ async function displayDashboard(
 
     const updateTerminalTitle = (): void => {
       if (process.stdout.isTTY) {
+        const projectLabel = project ? ` - Project: ${project}` : '';
         process.stdout.write(
-          `\x1B]0;Agent Exporter Live (${getCurrentRangeDescription()})\x07`,
+          `\x1B]0;Agent Exporter Live (${getCurrentRangeDescription()}${projectLabel})\x07`,
         );
       }
     };
@@ -748,7 +761,7 @@ async function displayDashboard(
 
       await syncFromProviders(refreshIntervalSeconds, isManualRefresh);
 
-      const dateBounds = dbManager.getMessageDateBounds(provider);
+      const dateBounds = dbManager.getMessageDateBounds(provider, project);
       const canNavigatePrevious = Boolean(
         dateBounds && currentStartDate > dateBounds.earliest,
       );
@@ -761,6 +774,7 @@ async function displayDashboard(
         currentStartDate,
         currentEndDate,
         provider,
+        project,
       );
       return {
         summary,
@@ -781,6 +795,7 @@ async function displayDashboard(
       React.createElement(DashboardContainer, {
         getRangeDescription: getCurrentRangeDescription,
         useRawLabels,
+        projectFilter: project,
         fetchData: fetchDashboardData,
         onPeriodChange: updatePeriod,
         onPeriodNavigate: navigatePeriod,
@@ -819,6 +834,7 @@ program
   .description('Launch interactive live view with real-time updates')
   .option('-d, --db <path>', 'Database path', DEFAULT_DB_PATH)
   .option('-p, --provider <provider>', 'Filter usage by provider')
+  .option('--project <project>', 'Filter usage by project path or name')
   .option(
     '--use-raw-labels',
     'Display raw model identifiers instead of friendly labels',
@@ -831,6 +847,7 @@ program
       options.db,
       Boolean(options.useRawLabels),
       options.provider,
+      options.project,
     );
   });
 
@@ -867,6 +884,7 @@ for (const {period, description, label} of PERIOD_COMMANDS) {
     .description(description)
     .option('-d, --db <path>', 'Database path', DEFAULT_DB_PATH)
     .option('-p, --provider <provider>', 'Filter usage by provider')
+    .option('--project <project>', 'Filter usage by project path or name')
     .option(
       '--use-raw-labels',
       'Display raw model identifiers instead of friendly labels',
@@ -882,6 +900,7 @@ for (const {period, description, label} of PERIOD_COMMANDS) {
         Boolean(options.useRawLabels),
         Boolean(options.showHidden),
         options.provider,
+        options.project,
       );
     });
 }
@@ -893,6 +912,7 @@ program
   .requiredOption('-e, --end <date>', 'End date (YYYY-MM-DD)')
   .option('-d, --db <path>', 'Database path', DEFAULT_DB_PATH)
   .option('-p, --provider <provider>', 'Filter usage by provider')
+  .option('--project <project>', 'Filter usage by project path or name')
   .option(
     '--use-raw-labels',
     'Display raw model identifiers instead of friendly labels',
@@ -913,6 +933,7 @@ program
       Boolean(options.useRawLabels),
       Boolean(options.showHidden),
       options.provider,
+      options.project,
     );
   });
 program.parse();

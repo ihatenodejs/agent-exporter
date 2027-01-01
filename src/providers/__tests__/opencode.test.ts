@@ -1,4 +1,4 @@
-import {mkdtempSync, mkdirSync, rmSync, writeFileSync} from 'fs';
+import {mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync} from 'fs';
 import {tmpdir} from 'os';
 import {join} from 'path';
 
@@ -55,6 +55,148 @@ const createOpencodeSession = (root: string): void => {
     JSON.stringify(userMessage),
     'utf8',
   );
+};
+
+interface DatabaseProjectOptions {
+  readonly sessionId: string;
+  readonly projectId: string;
+  readonly sessionDirectory: string;
+  readonly projectWorktree: string;
+  readonly projectVcs: string | null;
+}
+
+const createV2ProjectDatabase = (
+  dbPath: string,
+  options: DatabaseProjectOptions,
+): void => {
+  const db = new Database(dbPath);
+  try {
+    db.run(`
+      CREATE TABLE session_message (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        type TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        time_created INTEGER NOT NULL,
+        time_updated INTEGER NOT NULL,
+        data TEXT NOT NULL
+      )
+    `);
+    db.run(`
+      CREATE TABLE session_v2 (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        directory TEXT
+      )
+    `);
+    db.run(`
+      CREATE TABLE project (
+        id TEXT PRIMARY KEY,
+        worktree TEXT,
+        vcs TEXT
+      )
+    `);
+    db.prepare('INSERT INTO project (id, worktree, vcs) VALUES (?, ?, ?)').run(
+      options.projectId,
+      options.projectWorktree,
+      options.projectVcs,
+    );
+    db.prepare(
+      'INSERT INTO session_v2 (id, project_id, directory) VALUES (?, ?, ?)',
+    ).run(options.sessionId, options.projectId, options.sessionDirectory);
+    db.prepare(
+      'INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).run(
+      'msg_v2_project',
+      options.sessionId,
+      'assistant',
+      1,
+      1_700_000_000_000,
+      1_700_000_100_000,
+      JSON.stringify({
+        model: {id: 'claude-3-sonnet', providerID: 'anthropic'},
+        tokens: {
+          input: 100,
+          output: 50,
+          reasoning: 5,
+          cache: {write: 2, read: 4},
+        },
+        cost: 1.25,
+        time: {
+          created: 1_700_000_000_000,
+          completed: 1_700_000_100_000,
+        },
+      }),
+    );
+  } finally {
+    db.close();
+  }
+};
+
+const createV1ProjectDatabase = (
+  dbPath: string,
+  options: DatabaseProjectOptions,
+): void => {
+  const db = new Database(dbPath);
+  try {
+    db.run(`
+      CREATE TABLE message (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        time_created INTEGER NOT NULL,
+        time_updated INTEGER NOT NULL,
+        data TEXT NOT NULL
+      )
+    `);
+    db.run(`
+      CREATE TABLE session (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        directory TEXT
+      )
+    `);
+    db.run(`
+      CREATE TABLE project (
+        id TEXT PRIMARY KEY,
+        worktree TEXT,
+        vcs TEXT
+      )
+    `);
+    db.prepare('INSERT INTO project (id, worktree, vcs) VALUES (?, ?, ?)').run(
+      options.projectId,
+      options.projectWorktree,
+      options.projectVcs,
+    );
+    db.prepare(
+      'INSERT INTO session (id, project_id, directory) VALUES (?, ?, ?)',
+    ).run(options.sessionId, options.projectId, options.sessionDirectory);
+    db.prepare(
+      'INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?)',
+    ).run(
+      'msg_v1_project',
+      options.sessionId,
+      1_700_000_000_000,
+      1_700_000_100_000,
+      JSON.stringify({
+        role: 'assistant',
+        providerID: 'anthropic',
+        modelID: 'claude-3-sonnet',
+        tokens: {
+          input: 100,
+          output: 50,
+          reasoning: 5,
+          cache: {write: 2, read: 4},
+        },
+        cost: 1.25,
+        time: {
+          created: 1_700_000_000_000,
+          completed: 1_700_000_100_000,
+        },
+      }),
+    );
+  } finally {
+    db.close();
+  }
 };
 
 describe('OpenCodeAdapter', () => {
@@ -298,6 +440,229 @@ describe('OpenCodeAdapter', () => {
         timestamp: 1_795_840_340_779,
         date: dayjs(1_795_840_340_779).format('YYYY-MM-DD'),
       });
+    } finally {
+      rmSync(tmpRoot, {recursive: true, force: true});
+    }
+  });
+
+  it('resolves v2 project.worktree when the session directory points elsewhere', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'opencode-v2-project-'));
+    const home = join(tmpRoot, 'home');
+    const mainRepo = join(tmpRoot, 'main-repo');
+    const sessionRepo = join(tmpRoot, 'session-repo');
+    const sessionDirectory = join(sessionRepo, 'src', 'nested');
+    const dbPath = join(tmpRoot, 'opencode.db');
+
+    try {
+      mkdirSync(home, {recursive: true});
+      mkdirSync(join(mainRepo, '.git'), {recursive: true});
+      mkdirSync(join(sessionRepo, '.git'), {recursive: true});
+      mkdirSync(sessionDirectory, {recursive: true});
+      createV2ProjectDatabase(dbPath, {
+        sessionId: 'ses_v2_project',
+        projectId: 'proj_main',
+        sessionDirectory,
+        projectWorktree: mainRepo,
+        projectVcs: 'git',
+      });
+
+      const messages = await new OpenCodeAdapter(dbPath, home).fetchMessages();
+
+      expect(messages).toHaveLength(1);
+      expect(messages[0]?.project).toBe(realpathSync(mainRepo));
+    } finally {
+      rmSync(tmpRoot, {recursive: true, force: true});
+    }
+  });
+
+  it('resolves v2 project.worktree to its normalized path when deleted on disk', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'opencode-v2-deleted-'));
+    const home = join(tmpRoot, 'home');
+    const deletedWorktree = join(tmpRoot, 'deleted-worktree');
+    const sessionRepo = join(tmpRoot, 'session-repo');
+    const dbPath = join(tmpRoot, 'opencode.db');
+
+    try {
+      mkdirSync(home, {recursive: true});
+      mkdirSync(join(deletedWorktree, '.git'), {recursive: true});
+      rmSync(deletedWorktree, {recursive: true, force: true});
+      mkdirSync(join(sessionRepo, '.git'), {recursive: true});
+      createV2ProjectDatabase(dbPath, {
+        sessionId: 'ses_v2_deleted',
+        projectId: 'proj_deleted',
+        sessionDirectory: join(sessionRepo, 'src'),
+        projectWorktree: deletedWorktree,
+        projectVcs: 'git',
+      });
+
+      const messages = await new OpenCodeAdapter(dbPath, home).fetchMessages();
+
+      expect(messages).toHaveLength(1);
+      expect(messages[0]?.project).toBe(deletedWorktree);
+    } finally {
+      rmSync(tmpRoot, {recursive: true, force: true});
+    }
+  });
+
+  it('falls back to session_v2.directory when project_id is global', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'opencode-v2-global-'));
+    const home = join(tmpRoot, 'home');
+    const ignoredRepo = join(tmpRoot, 'ignored-repo');
+    const sessionRepo = join(tmpRoot, 'session-repo');
+    const sessionDirectory = join(sessionRepo, 'src', 'nested');
+    const dbPath = join(tmpRoot, 'opencode.db');
+
+    try {
+      mkdirSync(home, {recursive: true});
+      mkdirSync(join(ignoredRepo, '.git'), {recursive: true});
+      mkdirSync(join(sessionRepo, '.git'), {recursive: true});
+      mkdirSync(sessionDirectory, {recursive: true});
+      createV2ProjectDatabase(dbPath, {
+        sessionId: 'ses_v2_global',
+        projectId: 'global',
+        sessionDirectory,
+        projectWorktree: ignoredRepo,
+        projectVcs: 'git',
+      });
+
+      const messages = await new OpenCodeAdapter(dbPath, home).fetchMessages();
+
+      expect(messages).toHaveLength(1);
+      expect(messages[0]?.project).toBe(realpathSync(sessionRepo));
+    } finally {
+      rmSync(tmpRoot, {recursive: true, force: true});
+    }
+  });
+
+  it('falls back to session_v2.directory when project.worktree is root', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'opencode-v2-root-'));
+    const home = join(tmpRoot, 'home');
+    const sessionRepo = join(tmpRoot, 'session-repo');
+    const sessionDirectory = join(sessionRepo, 'src', 'nested');
+    const dbPath = join(tmpRoot, 'opencode.db');
+
+    try {
+      mkdirSync(home, {recursive: true});
+      mkdirSync(join(sessionRepo, '.git'), {recursive: true});
+      mkdirSync(sessionDirectory, {recursive: true});
+      createV2ProjectDatabase(dbPath, {
+        sessionId: 'ses_v2_root',
+        projectId: 'proj_root',
+        sessionDirectory,
+        projectWorktree: '/',
+        projectVcs: 'git',
+      });
+
+      const messages = await new OpenCodeAdapter(dbPath, home).fetchMessages();
+
+      expect(messages).toHaveLength(1);
+      expect(messages[0]?.project).toBe(realpathSync(sessionRepo));
+    } finally {
+      rmSync(tmpRoot, {recursive: true, force: true});
+    }
+  });
+
+  it('falls back to session_v2.directory when vcs is null and worktree is home', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'opencode-v2-home-'));
+    const home = join(tmpRoot, 'home');
+    const sessionRepo = join(tmpRoot, 'session-repo');
+    const sessionDirectory = join(sessionRepo, 'src', 'nested');
+    const dbPath = join(tmpRoot, 'opencode.db');
+
+    try {
+      mkdirSync(home, {recursive: true});
+      mkdirSync(join(sessionRepo, '.git'), {recursive: true});
+      mkdirSync(sessionDirectory, {recursive: true});
+      createV2ProjectDatabase(dbPath, {
+        sessionId: 'ses_v2_home',
+        projectId: 'proj_home',
+        sessionDirectory,
+        projectWorktree: home,
+        projectVcs: null,
+      });
+
+      const messages = await new OpenCodeAdapter(dbPath, home).fetchMessages();
+
+      expect(messages).toHaveLength(1);
+      expect(messages[0]?.project).toBe(realpathSync(sessionRepo));
+    } finally {
+      rmSync(tmpRoot, {recursive: true, force: true});
+    }
+  });
+
+  it('resolves v1 session messages through session and project tables', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'opencode-v1-project-'));
+    const home = join(tmpRoot, 'home');
+    const mainRepo = join(tmpRoot, 'main-repo');
+    const sessionRepo = join(tmpRoot, 'session-repo');
+    const sessionDirectory = join(sessionRepo, 'src');
+    const dbPath = join(tmpRoot, 'opencode.db');
+
+    try {
+      mkdirSync(home, {recursive: true});
+      mkdirSync(join(mainRepo, '.git'), {recursive: true});
+      mkdirSync(join(sessionRepo, '.git'), {recursive: true});
+      mkdirSync(sessionDirectory, {recursive: true});
+      createV1ProjectDatabase(dbPath, {
+        sessionId: 'ses_v1_project',
+        projectId: 'proj_main',
+        sessionDirectory,
+        projectWorktree: mainRepo,
+        projectVcs: 'git',
+      });
+
+      const messages = await new OpenCodeAdapter(dbPath, home).fetchMessages();
+
+      expect(messages).toHaveLength(1);
+      expect(messages[0]?.project).toBe(realpathSync(mainRepo));
+    } finally {
+      rmSync(tmpRoot, {recursive: true, force: true});
+    }
+  });
+
+  it('resolves legacy JSON messages from sibling session and project metadata', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'opencode-legacy-project-'));
+    const home = join(tmpRoot, 'home');
+    const storageRoot = join(tmpRoot, 'storage');
+    const messagesPath = join(storageRoot, 'message');
+    const repo = join(tmpRoot, 'legacy-repo');
+    const sessionDirectory = join(repo, 'src');
+
+    try {
+      mkdirSync(home, {recursive: true});
+      createOpencodeSession(messagesPath);
+      mkdirSync(join(repo, '.git'), {recursive: true});
+      mkdirSync(sessionDirectory, {recursive: true});
+      mkdirSync(join(storageRoot, 'project'), {recursive: true});
+      mkdirSync(join(storageRoot, 'session', 'proj_legacy'), {
+        recursive: true,
+      });
+      writeFileSync(
+        join(storageRoot, 'project', 'proj_legacy.json'),
+        JSON.stringify({
+          id: 'proj_legacy',
+          worktree: repo,
+          vcs: 'git',
+        }),
+        'utf8',
+      );
+      writeFileSync(
+        join(storageRoot, 'session', 'proj_legacy', 'ses_001.json'),
+        JSON.stringify({
+          id: 'ses_001',
+          projectID: 'proj_legacy',
+          directory: sessionDirectory,
+        }),
+        'utf8',
+      );
+
+      const messages = await new OpenCodeAdapter(
+        messagesPath,
+        home,
+      ).fetchMessages();
+
+      expect(messages).toHaveLength(1);
+      expect(messages[0]?.project).toBe(realpathSync(repo));
     } finally {
       rmSync(tmpRoot, {recursive: true, force: true});
     }

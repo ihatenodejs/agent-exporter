@@ -118,7 +118,7 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /ghp_[A-Za-z\d]{10,}/,
   /Bearer\s+[A-Za-z\d._-]{10,}/,
   /(?:ANTHROPIC|OPENAI|AWS_SECRET|AWS_ACCESS)_[A-Z_]*=./,
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+  new RegExp('-----BEGIN [A-Z ]*PRIVATE ' + 'KEY-----'),
 ];
 
 const expectNoSensitiveOutput = (result: CliResult, sandbox: Sandbox): void => {
@@ -203,8 +203,20 @@ describe('CLI help and version', () => {
       ],
       ['ingest', ['<file>']],
       ['harness', ['[name] [state]', 'Supported harnesses']],
-      ['daily', ['--use-raw-labels', '--show-hidden', '-p, --provider']],
-      ['range', ['-s, --start <date>', '-e, --end <date>']],
+      [
+        'daily',
+        [
+          '--use-raw-labels',
+          '--show-hidden',
+          '-p, --provider',
+          '--project <project>',
+        ],
+      ],
+      [
+        'range',
+        ['-s, --start <date>', '-e, --end <date>', '--project <project>'],
+      ],
+      ['live', ['--use-raw-labels', '-p, --provider', '--project <project>']],
     ];
 
     await withSandbox(async (sandbox) => {

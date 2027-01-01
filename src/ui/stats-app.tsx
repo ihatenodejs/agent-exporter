@@ -2,6 +2,7 @@ import chalk from 'chalk';
 import {Box, Text} from 'ink';
 
 import {getModelDisplayName} from '../core/database/model-labels';
+import {formatProjectLabels} from '../core/project-utils';
 import {
   formatCount,
   formatTokens,
@@ -77,6 +78,7 @@ interface StatsAppProps {
   readonly rangeDescription: string;
   readonly useRawLabels?: boolean;
   readonly showHidden?: boolean;
+  readonly projectFilter?: string;
 }
 
 interface TotalsTableRow extends TableRow {
@@ -90,8 +92,12 @@ export const StatsApp = ({
   rangeDescription,
   useRawLabels = false,
   showHidden = false,
+  projectFilter,
 }: StatsAppProps): ReactElement => {
   const hasUsage = summary.messageCount > 0;
+  const projectLabels = formatProjectLabels(
+    summary.projectRows.map((row) => row.name),
+  );
 
   const isZeroUsageRow = (row: AggregatedUsageRow): boolean =>
     row.totalCost === 0 && row.totalTokens === 0;
@@ -150,6 +156,11 @@ export const StatsApp = ({
     hiddenCount: harnessesHidden,
     zeroUsageHiddenCount: zeroUsageHarnessesHidden,
   } = prepareRows(summary.harnessRows, true);
+  const {
+    visible: projectRows,
+    hiddenCount: projectsHidden,
+    zeroUsageHiddenCount: zeroUsageProjectsHidden,
+  } = prepareRows(summary.projectRows, true);
   const {
     visible: providerRows,
     hiddenCount: providersHidden,
@@ -223,6 +234,9 @@ export const StatsApp = ({
         </Text>
         {periodLabel ? <Text color="magentaBright">{periodLabel}</Text> : null}
         <Text>{chalk.cyan(rangeDescription)}</Text>
+        {projectFilter ? (
+          <Text color="magentaBright">{`Project: ${projectFilter}`}</Text>
+        ) : null}
         <Text color="gray">
           {`Messages ${integerFormatter.format(summary.messageCount)} • Active days ${summary.activeDays}/${summary.totalDays}`}
         </Text>
@@ -302,6 +316,35 @@ export const StatsApp = ({
           </Box>
         ) : (
           <Text color="gray">No harness activity for this range.</Text>
+        )}
+      </Section>
+
+      <Section title="Projects">
+        {projectRows.length > 0 ? (
+          <Box flexDirection="column">
+            <Table
+              data={projectRows.map((row) =>
+                buildUsageRow(row, {
+                  displayName: projectLabels.get(row.name) ?? row.name,
+                }),
+              )}
+            />
+            {projectsHidden > 0 ? (
+              <Text color="gray">
+                {`+${projectsHidden} more project${projectsHidden === 1 ? '' : 's'} hidden (use --show-hidden)`}
+              </Text>
+            ) : null}
+            {zeroUsageProjectsHidden > 0 ? (
+              <Text color="gray">
+                {`+${zeroUsageProjectsHidden} more project${zeroUsageProjectsHidden === 1 ? '' : 's'} hidden (use --show-hidden)`}
+              </Text>
+            ) : null}
+          </Box>
+        ) : (
+          <Text color="gray">
+            No project-attributed usage for this range. Sync oh-my-pi or
+            opencode to track projects.
+          </Text>
         )}
       </Section>
 

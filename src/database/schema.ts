@@ -8,6 +8,7 @@ export function initializeDatabase(dbPath: string): Database {
       id TEXT PRIMARY KEY,
       session_id TEXT NOT NULL,
       harness TEXT,
+      project TEXT,
       provider TEXT NOT NULL,
       model TEXT NOT NULL,
       input_tokens INTEGER NOT NULL,
@@ -62,6 +63,12 @@ export function initializeDatabase(dbPath: string): Database {
   }
   db.run(
     'CREATE INDEX IF NOT EXISTS idx_messages_harness ON messages(harness)',
+  );
+  if (!messageColumns.some((column) => column.name === 'project')) {
+    db.run('ALTER TABLE messages ADD COLUMN project TEXT');
+  }
+  db.run(
+    'CREATE INDEX IF NOT EXISTS idx_messages_project ON messages(project)',
   );
 
   return db;

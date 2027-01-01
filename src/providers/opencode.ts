@@ -1,5 +1,5 @@
 import {homedir} from 'os';
-import {join} from 'path';
+import {join, resolve} from 'path';
 
 import {Database} from 'bun:sqlite';
 import dayjs from 'dayjs';
@@ -13,6 +13,10 @@ import {
   readJsonFile,
 } from '../core/fs-utils';
 import {calculateCost} from '../core/pricing';
+import {
+  createProjectResolver,
+  type ProjectResolver,
+} from '../core/project-utils';
 import {
   MessageSchema,
   type UnifiedMessage,
@@ -51,17 +55,184 @@ const OpenCodeDbMessageDataSchema = z.object({
     .optional(),
 });
 
+const LegacySessionMetadataSchema = z.object({
+  id: z.string().optional(),
+  projectID: z.string().optional(),
+  projectId: z.string().optional(),
+  project_id: z.string().optional(),
+  directory: z.string().optional(),
+});
+
+const LegacyProjectMetadataSchema = z.object({
+  id: z.string().optional(),
+  worktree: z.string().optional(),
+  directory: z.string().optional(),
+  vcs: z.string().nullable().optional(),
+});
+
 interface OpenCodeDbMessageRow {
   id: string;
   session_id: string;
   time_created: number;
   data: string;
+  session_directory?: string | null;
+  session_project_id?: string | null;
+  project_worktree?: string | null;
+  project_vcs?: string | null;
 }
 
 interface OpenCodeDbReadResult {
   supported: boolean;
   messages: UnifiedMessage[];
 }
+
+interface LegacySessionMetadata {
+  projectId?: string;
+  directory?: string;
+}
+
+interface LegacyProjectMetadata {
+  worktree?: string;
+  directory?: string;
+  vcs?: string | null;
+}
+
+interface LegacyMetadataIndex {
+  sessions: Map<string, LegacySessionMetadata>;
+  projects: Map<string, LegacyProjectMetadata>;
+}
+
+interface ProjectPathCandidates {
+  worktree?: string | null;
+  directory?: string | null;
+  projectId?: string | null;
+  vcs?: string | null;
+  homeDir: string;
+}
+
+const stripJsonExtension = (fileName: string): string =>
+  fileName.endsWith('.json') ? fileName.slice(0, -'.json'.length) : fileName;
+
+const isSameNormalizedPath = (left: string, right: string): boolean =>
+  resolve(left) === resolve(right);
+
+const pickProjectPath = (
+  candidates: ProjectPathCandidates,
+): string | undefined => {
+  const worktree = candidates.worktree?.trim();
+  const directory = candidates.directory?.trim();
+  const projectId = candidates.projectId?.trim();
+
+  const isHomeWithNoVcs =
+    candidates.vcs === null &&
+    worktree !== undefined &&
+    worktree.length > 0 &&
+    isSameNormalizedPath(worktree, candidates.homeDir);
+
+  if (
+    worktree &&
+    worktree !== '/' &&
+    projectId !== 'global' &&
+    !isHomeWithNoVcs
+  ) {
+    return worktree;
+  }
+  if (directory && directory !== '/') {
+    return directory;
+  }
+  return undefined;
+};
+
+const getTableColumns = (
+  database: Database,
+  tableName: string,
+): Set<string> => {
+  const rows = database.prepare(`PRAGMA table_info(${tableName})`).all() as {
+    name: string;
+  }[];
+  return new Set(rows.map((row) => row.name));
+};
+
+const loadLegacyMetadata = async (
+  storageRoot: string,
+): Promise<LegacyMetadataIndex> => {
+  const sessions = new Map<string, LegacySessionMetadata>();
+  const projects = new Map<string, LegacyProjectMetadata>();
+
+  try {
+    const projectRoot = join(storageRoot, 'project');
+    if (pathExists(projectRoot)) {
+      for (const projectFile of getFiles(projectRoot, {suffix: '.json'})) {
+        try {
+          const parsed = LegacyProjectMetadataSchema.safeParse(
+            await readJsonFile(join(projectRoot, projectFile)),
+          );
+          if (!parsed.success) {
+            continue;
+          }
+          const metadata: LegacyProjectMetadata = {
+            worktree: parsed.data.worktree,
+            directory: parsed.data.directory,
+            vcs: parsed.data.vcs,
+          };
+          const projectFileId = stripJsonExtension(projectFile);
+          projects.set(projectFileId, metadata);
+          if (parsed.data.id && parsed.data.id !== projectFileId) {
+            projects.set(parsed.data.id, metadata);
+          }
+        } catch {
+          continue;
+        }
+      }
+    }
+  } catch {
+    // Legacy metadata is optional.
+  }
+
+  try {
+    const sessionRoot = join(storageRoot, 'session');
+    if (pathExists(sessionRoot)) {
+      for (const projectDirectory of getDirectories(sessionRoot)) {
+        try {
+          const projectSessionRoot = join(sessionRoot, projectDirectory);
+          for (const sessionFile of getFiles(projectSessionRoot, {
+            suffix: '.json',
+          })) {
+            try {
+              const parsed = LegacySessionMetadataSchema.safeParse(
+                await readJsonFile(join(projectSessionRoot, sessionFile)),
+              );
+              if (!parsed.success) {
+                continue;
+              }
+              const metadata: LegacySessionMetadata = {
+                projectId:
+                  parsed.data.projectID ??
+                  parsed.data.projectId ??
+                  parsed.data.project_id ??
+                  projectDirectory,
+                directory: parsed.data.directory,
+              };
+              const sessionFileId = stripJsonExtension(sessionFile);
+              sessions.set(sessionFileId, metadata);
+              if (parsed.data.id && parsed.data.id !== sessionFileId) {
+                sessions.set(parsed.data.id, metadata);
+              }
+            } catch {
+              continue;
+            }
+          }
+        } catch {
+          continue;
+        }
+      }
+    }
+  } catch {
+    // Legacy metadata is optional.
+  }
+
+  return {sessions, projects};
+};
 
 export class OpenCodeAdapter implements MessagesProviderAdapter {
   name = 'opencode' as const;
@@ -75,6 +246,7 @@ export class OpenCodeAdapter implements MessagesProviderAdapter {
   }
 
   async fetchMessages(): Promise<UnifiedMessage[]> {
+    const projectResolver = createProjectResolver({homeDir: this.homeDir});
     const defaultDbPath = join(
       this.homeDir,
       '.local/share/opencode/opencode.db',
@@ -89,24 +261,37 @@ export class OpenCodeAdapter implements MessagesProviderAdapter {
         return [];
       }
       if (this.sourcePath.endsWith('.db')) {
-        return this.fetchMessagesFromDatabase(this.sourcePath).messages;
+        return this.fetchMessagesFromDatabase(this.sourcePath, projectResolver)
+          .messages;
       }
-      return this.fetchMessagesFromJsonDirectory(this.sourcePath);
+      return this.fetchMessagesFromJsonDirectory(
+        this.sourcePath,
+        projectResolver,
+      );
     }
 
     if (pathExists(defaultDbPath)) {
-      const result = this.fetchMessagesFromDatabase(defaultDbPath);
+      const result = this.fetchMessagesFromDatabase(
+        defaultDbPath,
+        projectResolver,
+      );
       if (result.supported) {
         return result.messages;
       }
     }
     if (pathExists(defaultMessagesPath)) {
-      return this.fetchMessagesFromJsonDirectory(defaultMessagesPath);
+      return this.fetchMessagesFromJsonDirectory(
+        defaultMessagesPath,
+        projectResolver,
+      );
     }
     return [];
   }
 
-  private fetchMessagesFromDatabase(dbPath: string): OpenCodeDbReadResult {
+  private fetchMessagesFromDatabase(
+    dbPath: string,
+    projectResolver: ProjectResolver,
+  ): OpenCodeDbReadResult {
     const unifiedMessages: UnifiedMessage[] = [];
     let db: Database | undefined;
 
@@ -122,17 +307,52 @@ export class OpenCodeAdapter implements MessagesProviderAdapter {
       }
 
       const useV1MessageTable = hasMessageTable;
-      const rows = (
-        useV1MessageTable
-          ? db
-              .prepare('SELECT id, session_id, time_created, data FROM message')
-              .all()
-          : db
-              .prepare(
-                "SELECT id, session_id, time_created, data FROM session_message WHERE type = 'assistant'",
-              )
-              .all()
-      ) as OpenCodeDbMessageRow[];
+      const sourceTable = useV1MessageTable ? 'message' : 'session_message';
+      const sessionTable = useV1MessageTable ? 'session' : 'session_v2';
+      const selectColumns = [
+        'm.id',
+        'm.session_id',
+        'm.time_created',
+        'm.data',
+      ];
+      const joins: string[] = [];
+
+      if (tableCheck.get(sessionTable)) {
+        const sessionColumns = getTableColumns(db, sessionTable);
+        if (sessionColumns.has('id')) {
+          joins.push(`LEFT JOIN ${sessionTable} s ON m.session_id = s.id`);
+          if (sessionColumns.has('directory')) {
+            selectColumns.push('s.directory AS session_directory');
+          }
+          if (sessionColumns.has('project_id')) {
+            selectColumns.push('s.project_id AS session_project_id');
+            if (tableCheck.get('project')) {
+              const projectColumns = getTableColumns(db, 'project');
+              if (projectColumns.has('id')) {
+                if (projectColumns.has('worktree')) {
+                  selectColumns.push('p.worktree AS project_worktree');
+                }
+                if (projectColumns.has('vcs')) {
+                  selectColumns.push('p.vcs AS project_vcs');
+                }
+                joins.push('LEFT JOIN project p ON s.project_id = p.id');
+              }
+            }
+          }
+        }
+      }
+
+      const queryParts = [
+        `SELECT ${selectColumns.join(', ')}`,
+        `FROM ${sourceTable} m`,
+        ...joins,
+      ];
+      if (!useV1MessageTable) {
+        queryParts.push("WHERE m.type = 'assistant'");
+      }
+      const rows = db
+        .prepare(queryParts.join(' '))
+        .all() as OpenCodeDbMessageRow[];
 
       for (const row of rows) {
         let rawData: unknown;
@@ -183,11 +403,21 @@ export class OpenCodeAdapter implements MessagesProviderAdapter {
         const timestamp =
           data.time?.completed ?? data.time?.created ?? row.time_created;
         const date = dayjs(timestamp).format('YYYY-MM-DD');
+        const project = projectResolver.resolve(
+          pickProjectPath({
+            worktree: row.project_worktree,
+            directory: row.session_directory,
+            projectId: row.session_project_id,
+            vcs: row.project_vcs,
+            homeDir: this.homeDir,
+          }),
+        );
 
         unifiedMessages.push({
           id: row.id,
           sessionId: row.session_id,
           harness: this.name,
+          ...(project ? {project} : {}),
           provider,
           model,
           inputTokens,
@@ -211,6 +441,7 @@ export class OpenCodeAdapter implements MessagesProviderAdapter {
 
   private async fetchMessagesFromJsonDirectory(
     messagesPath: string,
+    projectResolver: ProjectResolver,
   ): Promise<UnifiedMessage[]> {
     const unifiedMessages: UnifiedMessage[] = [];
 
@@ -218,6 +449,9 @@ export class OpenCodeAdapter implements MessagesProviderAdapter {
       if (!pathExists(messagesPath)) {
         return unifiedMessages;
       }
+      const legacyMetadata = await loadLegacyMetadata(
+        resolve(messagesPath, '..'),
+      );
       const allDirs = getDirectories(messagesPath);
       const sessionDirs = allDirs.filter((name) => name.startsWith('ses_'));
 
@@ -269,11 +503,28 @@ export class OpenCodeAdapter implements MessagesProviderAdapter {
 
               const timestamp = message.time.completed ?? message.time.created;
               const date = dayjs(timestamp).format('YYYY-MM-DD');
+              const legacySession = legacyMetadata.sessions.get(
+                message.sessionID,
+              );
+              const legacyProject = legacySession?.projectId
+                ? legacyMetadata.projects.get(legacySession.projectId)
+                : undefined;
+              const project = projectResolver.resolve(
+                pickProjectPath({
+                  worktree: legacyProject?.worktree,
+                  directory:
+                    legacySession?.directory ?? legacyProject?.directory,
+                  projectId: legacySession?.projectId,
+                  vcs: legacyProject?.vcs,
+                  homeDir: this.homeDir,
+                }),
+              );
 
               unifiedMessages.push({
                 id: message.id,
                 sessionId: message.sessionID,
                 harness: this.name,
+                ...(project ? {project} : {}),
                 provider,
                 model,
                 inputTokens,

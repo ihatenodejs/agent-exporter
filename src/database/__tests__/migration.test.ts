@@ -88,8 +88,11 @@ describe('v1.0.4 database compatibility', () => {
         timestamp: 1_709_632_801_000,
         date: '2024-03-05',
       });
+      expect(history[0]).not.toHaveProperty('harness');
+      expect(history[0]).not.toHaveProperty('project');
       expect(history[1].cost).toBe(0);
       expect(history[1].date).toBe('2024-03-06');
+      expect(history[1]).not.toHaveProperty('project');
 
       expect(manager.getMessageDateBounds()).toEqual({
         earliest: '2024-03-05',
@@ -227,7 +230,7 @@ describe('v1.0.4 database compatibility', () => {
     ).toHaveLength(5);
     expect(
       firstInventory.filter((entry) => entry.startsWith('index:')),
-    ).toHaveLength(5);
+    ).toHaveLength(6);
   });
 
   it('creates the full schema on a fresh path and stays idempotent', () => {

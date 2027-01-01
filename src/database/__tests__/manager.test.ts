@@ -553,3 +553,152 @@ describe('DatabaseManager provider filtering', () => {
     }
   });
 });
+
+describe('DatabaseManager project filtering', () => {
+  it('round-trips project values and omits project when undefined', async () => {
+    const databasePath = await createTemporaryDatabasePath();
+    const db = initializeDatabase(databasePath);
+    const manager = new DatabaseManager(db);
+
+    try {
+      const withProject = createTestMessage({
+        id: 'msg-project-1',
+        project: '/work/alpha/repo_one',
+        date: '2026-04-10',
+        timestamp: 100,
+      });
+      const withoutProject = createTestMessage({
+        id: 'msg-project-none',
+        date: '2026-04-10',
+        timestamp: 200,
+      });
+      manager.insertMessages([withProject, withoutProject]);
+
+      const messages = manager.getMessagesByDateRange(
+        '2026-04-10',
+        '2026-04-10',
+      );
+      expect(messages).toHaveLength(2);
+      expect(messages[0]).toEqual(withProject);
+      expect(messages[0].project).toBe('/work/alpha/repo_one');
+      expect(messages[1]).toEqual(withoutProject);
+      expect(messages[1]).not.toHaveProperty('project');
+    } finally {
+      manager.close();
+      await removeTemporaryDatabasePath(databasePath);
+    }
+  });
+
+  it('filters messages, daily usage, and date bounds by project', async () => {
+    const databasePath = await createTemporaryDatabasePath();
+    const db = initializeDatabase(databasePath);
+    const manager = new DatabaseManager(db);
+
+    try {
+      manager.insertMessages([
+        createTestMessage({
+          id: 'msg-a1',
+          project: '/work/alpha/repo_one',
+          provider: 'anthropic',
+          date: '2026-04-10',
+          timestamp: 100,
+          cost: 1,
+        }),
+        createTestMessage({
+          id: 'msg-a2',
+          project: '/work/alpha/repo_one',
+          provider: 'anthropic',
+          date: '2026-04-11',
+          timestamp: 200,
+          cost: 2,
+        }),
+        createTestMessage({
+          id: 'msg-b1',
+          project: '/work/beta/repo_two',
+          provider: 'openai',
+          date: '2026-04-12',
+          timestamp: 300,
+          cost: 3,
+        }),
+        createTestMessage({
+          id: 'msg-c1',
+          project: '/work/alpha/other',
+          provider: 'anthropic',
+          date: '2026-04-13',
+          timestamp: 400,
+          cost: 4,
+        }),
+        createTestMessage({
+          id: 'msg-d1',
+          project: '/work/gamma/repoXone',
+          provider: 'openai',
+          date: '2026-04-14',
+          timestamp: 500,
+          cost: 5,
+        }),
+      ]);
+
+      const idsForProject = (project: string, provider?: string): string[] =>
+        manager
+          .getMessagesByDateRange('2026-04-10', '2026-04-14', provider, project)
+          .map((message) => message.id);
+
+      expect(idsForProject('/work/alpha/repo_one')).toEqual([
+        'msg-a1',
+        'msg-a2',
+      ]);
+      expect(idsForProject('/work/alpha/repo_one/')).toEqual([
+        'msg-a1',
+        'msg-a2',
+      ]);
+      expect(idsForProject('alpha/repo_one')).toEqual(['msg-a1', 'msg-a2']);
+      expect(idsForProject('work/alpha/repo_one')).toEqual([
+        'msg-a1',
+        'msg-a2',
+      ]);
+      expect(idsForProject('repo_one')).toEqual(['msg-a1', 'msg-a2']);
+      expect(idsForProject('repo_two')).toEqual(['msg-b1']);
+      expect(idsForProject('repoXone')).toEqual(['msg-d1']);
+      expect(idsForProject('alpha/repo_one', 'anthropic')).toEqual([
+        'msg-a1',
+        'msg-a2',
+      ]);
+      expect(idsForProject('alpha/repo_one', 'openai')).toEqual([]);
+      expect(idsForProject('repo_%')).toEqual([]);
+      expect(idsForProject('repo_one', 'openai')).toEqual([]);
+      expect(idsForProject('missing-project')).toEqual([]);
+
+      expect(manager.getMessageDateBounds(undefined, 'repo_one')).toEqual({
+        earliest: '2026-04-10',
+        latest: '2026-04-11',
+      });
+      expect(manager.getMessageDateBounds(undefined, 'alpha/repo_one')).toEqual(
+        {
+          earliest: '2026-04-10',
+          latest: '2026-04-11',
+        },
+      );
+      expect(
+        manager.getMessageDateBounds('openai', '/work/beta/repo_two'),
+      ).toEqual({
+        earliest: '2026-04-12',
+        latest: '2026-04-12',
+      });
+      expect(manager.getMessageDateBounds(undefined, 'missing')).toBeNull();
+      expect(manager.getMessageDateBounds('anthropic', 'repo_%')).toBeNull();
+
+      const dailyUsage = manager.getDailyUsage(
+        '2026-04-10',
+        '2026-04-14',
+        undefined,
+        'repo_two',
+      );
+      expect(dailyUsage).toHaveLength(1);
+      expect(dailyUsage[0].date).toBe('2026-04-12');
+      expect(dailyUsage[0].totalCost).toBeCloseTo(3, 5);
+    } finally {
+      manager.close();
+      await removeTemporaryDatabasePath(databasePath);
+    }
+  });
+});
