@@ -18,6 +18,7 @@ interface PieChartProps {
   readonly align?: 'center' | 'left';
   readonly showLegend?: boolean;
   readonly showPercentages?: boolean;
+  readonly fitLegend?: boolean;
 }
 
 interface NormalizedSlice extends PieChartSlice {
@@ -36,9 +37,11 @@ interface RasterRun {
 }
 
 const PREFERRED_DIAMETER = 16;
+export const PIE_RASTER_HEIGHT = Math.ceil(PREFERRED_DIAMETER / 2);
 const GOLDEN_ANGLE = 137.507_764_050_037_85;
 const GENERATED_SATURATION = 72;
 const GENERATED_LIGHTNESS = 58;
+const ONE_LINE_BREAK_PATTERN = /[\t\r\n]+/g;
 
 const normalizeColor = (color: string): string => {
   const normalized = color.trim().toLowerCase();
@@ -98,6 +101,7 @@ const hslToHex = (
 const getLegendEntryMetrics = (
   slice: ColoredSlice,
   showPercentages: boolean,
+  label: string,
 ): {percentageWidth: number; valueWidth: number; totalWidth: number} => {
   const percentageWidth = showPercentages
     ? 1 + Bun.stringWidth(slice.percentage)
@@ -108,7 +112,7 @@ const getLegendEntryMetrics = (
   return {
     percentageWidth,
     valueWidth,
-    totalWidth: 2 + Bun.stringWidth(slice.label) + percentageWidth + valueWidth,
+    totalWidth: 2 + Bun.stringWidth(label) + percentageWidth + valueWidth,
   };
 };
 
@@ -208,6 +212,7 @@ export const PieChart = memo(function PieChart({
   align = 'center',
   showLegend = false,
   showPercentages = false,
+  fitLegend = false,
 }: PieChartProps): ReactElement {
   const isLeftAligned = align === 'left';
   const generatedColors = useRef(new Map<string, string>());
@@ -292,22 +297,56 @@ export const PieChart = memo(function PieChart({
   }, [normalizedSlices, total]);
 
   const layout = useMemo(() => {
-    const entryWidths = coloredSlices.map(
-      (slice) => getLegendEntryMetrics(slice, showPercentages).totalWidth,
-    );
+    const metrics = coloredSlices.map((slice) => {
+      const label = fitLegend
+        ? slice.label.replace(ONE_LINE_BREAK_PATTERN, ' ')
+        : slice.label;
+      return getLegendEntryMetrics(slice, showPercentages, label);
+    });
+    const entryWidths = metrics.map((metric) => metric.totalWidth);
     const longestEntryWidth = Math.max(0, ...entryWidths);
-    const legendOnRight =
-      showLegend && PREFERRED_DIAMETER + 2 + longestEntryWidth <= boundedWidth;
+    const widestSuffixWidth = metrics.reduce(
+      (maximum, metric) =>
+        Math.max(maximum, metric.percentageWidth + metric.valueWidth),
+      0,
+    );
+    const rightLegendFits = fitLegend
+      ? PREFERRED_DIAMETER + 2 + 2 + 1 + widestSuffixWidth <= boundedWidth
+      : PREFERRED_DIAMETER + 2 + longestEntryWidth <= boundedWidth;
+    const legendOnRight = showLegend && rightLegendFits;
+    const availableLegendWidth = Math.max(
+      0,
+      boundedWidth - PREFERRED_DIAMETER - 2,
+    );
+    const allocatedEntryWidths =
+      legendOnRight && fitLegend
+        ? entryWidths.map((entryWidth) =>
+            Math.min(entryWidth, availableLegendWidth),
+          )
+        : entryWidths;
+    const legendWidth =
+      legendOnRight && fitLegend
+        ? Math.max(0, ...allocatedEntryWidths)
+        : longestEntryWidth;
     const diameter = Math.max(
       1,
       Math.min(
         PREFERRED_DIAMETER,
-        legendOnRight ? boundedWidth - 2 - longestEntryWidth : boundedWidth,
+        legendOnRight
+          ? fitLegend
+            ? PREFERRED_DIAMETER
+            : boundedWidth - 2 - longestEntryWidth
+          : boundedWidth,
       ),
     );
 
-    return {diameter, entryWidths, legendOnRight, longestEntryWidth};
-  }, [boundedWidth, coloredSlices, showLegend, showPercentages]);
+    return {
+      diameter,
+      entryWidths: allocatedEntryWidths,
+      legendOnRight,
+      legendWidth,
+    };
+  }, [boundedWidth, coloredSlices, showLegend, showPercentages, fitLegend]);
 
   const rasterRows = useMemo(
     () => createRasterRows(coloredSlices, layout.diameter),
@@ -339,9 +378,13 @@ export const PieChart = memo(function PieChart({
     slice: ColoredSlice,
     entryWidth: number,
   ): ReactElement => {
+    const label = fitLegend
+      ? slice.label.replace(ONE_LINE_BREAK_PATTERN, ' ')
+      : slice.label;
     const {percentageWidth, valueWidth} = getLegendEntryMetrics(
       slice,
       showPercentages,
+      label,
     );
     const allocatedWidth = Math.min(entryWidth, boundedWidth);
     const labelWidth = Math.max(
@@ -362,7 +405,7 @@ export const PieChart = memo(function PieChart({
             bold={showPercentages}
             wrap="truncate-end"
           >
-            {slice.label}
+            {label}
           </Text>
         </Box>
         {showPercentages ? <Text> {slice.percentage}</Text> : null}
@@ -428,12 +471,20 @@ export const PieChart = memo(function PieChart({
                     ? 'flex-start'
                     : 'center'
               }
-              width={
-                layout.legendOnRight ? layout.longestEntryWidth : boundedWidth
-              }
+              width={layout.legendOnRight ? layout.legendWidth : boundedWidth}
               marginLeft={layout.legendOnRight ? 2 : 0}
             >
-              {titleInLegend ? <Text bold>{title}</Text> : null}
+              {titleInLegend ? (
+                <Box
+                  width={Math.max(
+                    layout.legendWidth,
+                    Bun.stringWidth(title ?? ''),
+                  )}
+                  flexShrink={0}
+                >
+                  <Text bold>{title}</Text>
+                </Box>
+              ) : null}
               {coloredSlices.map((slice, index) =>
                 legendEntry(slice, layout.entryWidths[index] ?? boundedWidth),
               )}

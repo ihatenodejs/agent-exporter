@@ -7,12 +7,14 @@ import {z} from 'zod';
 import {normalizeAndLogError} from '../core/error-utils';
 import {getDirectories, getFiles, pathExists} from '../core/fs-utils';
 import {calculateCost} from '../core/pricing';
+import {createProjectResolver} from '../core/project-utils';
 
 import type {MessagesProviderAdapter, UnifiedMessage} from '../core/types';
 
 const SessionHeaderSchema = z.object({
   type: z.literal('session'),
   id: z.string(),
+  cwd: z.string().optional(),
 });
 
 const AssistantMessageSchema = z.object({
@@ -77,6 +79,7 @@ export class OhMyPiAdapter implements MessagesProviderAdapter {
 
   async fetchMessages(): Promise<UnifiedMessage[]> {
     const unifiedMessages: UnifiedMessage[] = [];
+    const projectResolver = createProjectResolver();
 
     if (!pathExists(this.sessionsRoot)) {
       return unifiedMessages;
@@ -94,6 +97,7 @@ export class OhMyPiAdapter implements MessagesProviderAdapter {
               const sessionContent = await Bun.file(sessionFilePath).text();
               const lines = sessionContent.split(/\r?\n/);
               let sessionId: string | undefined;
+              let sessionCwd: string | undefined;
               const assistantEntries: z.infer<typeof AssistantMessageSchema>[] =
                 [];
 
@@ -116,6 +120,10 @@ export class OhMyPiAdapter implements MessagesProviderAdapter {
                 const header = SessionHeaderSchema.safeParse(entry);
                 if (header.success) {
                   sessionId ??= header.data.id;
+                  const headerCwd = header.data.cwd?.trim();
+                  if (!sessionCwd && headerCwd) {
+                    sessionCwd = headerCwd;
+                  }
                   continue;
                 }
 
@@ -133,6 +141,8 @@ export class OhMyPiAdapter implements MessagesProviderAdapter {
                 }
                 continue;
               }
+
+              const project = projectResolver.resolve(sessionCwd);
 
               for (const assistantEntry of assistantEntries) {
                 const message = assistantEntry.message;
@@ -173,6 +183,7 @@ export class OhMyPiAdapter implements MessagesProviderAdapter {
                   id: assistantEntry.id,
                   sessionId,
                   harness: this.name,
+                  ...(project ? {project} : {}),
                   provider: message.provider,
                   model: message.model,
                   inputTokens: usage.input,

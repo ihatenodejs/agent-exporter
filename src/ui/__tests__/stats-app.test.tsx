@@ -108,5 +108,107 @@ describe('StatsApp', () => {
     expect(output).toContain('▸ Models');
     expect(output).toContain('gpt-6.1-terra');
     expect(output).toContain('deepseek-v4.1-flash');
+    expect(output).toContain(
+      'No project-attributed usage for this range. Sync oh-my-pi or opencode to track projects.',
+    );
+  });
+
+  it('renders Projects with short labels, collision disambiguation, and the project filter', async () => {
+    const messages: UnifiedMessage[] = [
+      {
+        id: 'p1',
+        sessionId: 's1',
+        harness: 'oh-my-pi',
+        project: '/work/alpha/app',
+        provider: 'openai-codex',
+        model: 'gpt-6.1-terra',
+        inputTokens: 1_000,
+        outputTokens: 500,
+        reasoningTokens: 0,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 0,
+        cost: 3,
+        timestamp: Date.UTC(2026, 11, 3),
+        date: '2026-12-03',
+      },
+      {
+        id: 'p2',
+        sessionId: 's2',
+        harness: 'oh-my-pi',
+        project: '/work/beta/app',
+        provider: 'openai-codex',
+        model: 'gpt-6.1-terra',
+        inputTokens: 500,
+        outputTokens: 250,
+        reasoningTokens: 0,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 0,
+        cost: 1,
+        timestamp: Date.UTC(2026, 11, 3),
+        date: '2026-12-03',
+      },
+      {
+        id: 'p3',
+        sessionId: 's3',
+        harness: 'oh-my-pi',
+        project: '/work/solo',
+        provider: 'openai-codex',
+        model: 'gpt-6.1-terra',
+        inputTokens: 100,
+        outputTokens: 50,
+        reasoningTokens: 0,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 0,
+        cost: 0.5,
+        timestamp: Date.UTC(2026, 11, 3),
+        date: '2026-12-03',
+      },
+    ];
+
+    const summary = computeUsageSummary(messages, [
+      {
+        date: '2026-12-03',
+        inputTokens: 1_600,
+        outputTokens: 800,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 0,
+        totalTokens: 2_400,
+        totalCost: 4.5,
+        modelsUsed: ['gpt-6.1-terra'],
+        modelBreakdowns: [],
+      },
+    ]);
+
+    const stdout = new CaptureStream(120, 40);
+    const instance = render(
+      <StatsApp
+        summary={summary}
+        periodLabel="Today"
+        rangeDescription="December 3, 2026"
+        useRawLabels
+        projectFilter="alpha/app"
+      />,
+      {
+        stdout: stdout as unknown as NodeJS.WriteStream,
+        interactive: false,
+        patchConsole: false,
+        debug: true,
+      },
+    );
+
+    await instance.waitUntilRenderFlush();
+    instance.unmount();
+    await instance.waitUntilExit();
+    instance.cleanup();
+
+    const output = Bun.stripANSI(stdout.output);
+    expect(output).toContain('Project: alpha/app');
+    expect(output).toContain('▸ Projects');
+    expect(output).toContain('alpha/app');
+    expect(output).toContain('beta/app');
+    expect(output).toContain('solo');
+    expect(output).not.toContain('/work/alpha/app');
+    expect(output).not.toContain('/work/beta/app');
+    expect(output).not.toContain('/work/solo');
   });
 });
