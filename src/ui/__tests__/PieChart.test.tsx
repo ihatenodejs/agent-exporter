@@ -3,8 +3,11 @@ import {Writable} from 'node:stream';
 import {describe, expect, it} from 'bun:test';
 import {render, renderToString} from 'ink';
 
+import {resolvePieRasterMode} from '../pie-raster-mode';
+import {getPieSextantGlyph} from '../pie-sextants';
 import {PieChart} from '../PieChart';
 
+import type {PieRasterMode} from '../pie-raster-mode';
 import type {PieChartSlice} from '../PieChart';
 
 const hasTrueColor = Number(process.env.FORCE_COLOR) >= 3;
@@ -44,6 +47,12 @@ const getColorByLabel = (output: string, label: string): string | undefined => {
 
 const visibleLines = (output: string): string[] =>
   Bun.stripANSI(output).split('\n');
+
+const detailedPieSlices: readonly PieChartSlice[] = [
+  {label: 'Input', value: 28, color: '#ff3399'},
+  {label: 'Output', value: 7, color: '#99ee33'},
+  {label: 'Cache Read', value: 965, color: '#4433dd'},
+];
 
 describe('PieChart', () => {
   it('preserves custom colors and generates distinct colors for other slices', () => {
@@ -323,4 +332,785 @@ describe('PieChart', () => {
     // Row 4 is the equator of the 16-row (8-line) pie where the circle reaches x = 0.
     expect(lines[4]?.trimStart().length).toBe(lines[4]?.length);
   });
+
+  it('preserves legend percentages and side-layout alignment in all raster modes', () => {
+    const outputs = (['half-block', 'sextant', 'octant'] as const).map(
+      (rasterMode) =>
+        Bun.stripANSI(
+          renderToString(
+            <PieChart
+              width={60}
+              slices={detailedPieSlices}
+              showLegend
+              showPercentages
+              fitLegend
+              rasterMode={rasterMode}
+            />,
+            {columns: 60},
+          ),
+        ),
+    );
+
+    for (const visible of outputs) {
+      const lines = visible.split('\n');
+      expect(lines).toHaveLength(8);
+      expect(visible).toContain('■ Input 2.8%');
+      expect(visible).toContain('■ Output 0.7%');
+      expect(visible).toContain('■ Cache Read 96.5%');
+    }
+
+    const legendColumns = outputs.map((visible) => {
+      const legendLine = visible
+        .split('\n')
+        .find((line) => line.includes('■ Input'));
+      expect(legendLine).toBeDefined();
+      if (!legendLine) {
+        throw new Error('Expected an Input legend line');
+      }
+      const legendIndex = legendLine.indexOf('■ Input');
+      return Bun.stringWidth(legendLine.slice(0, legendIndex));
+    });
+
+    for (const legendColumn of legendColumns) {
+      expect(legendColumn).toBe(legendColumns[0]);
+    }
+  });
+
+  it('uses sextant and octant glyphs in detailed modes and keeps the half-block fallback', () => {
+    const [fallbackChart, sextantChart, octantChart] = (
+      ['half-block', 'sextant', 'octant'] as const
+    ).map((rasterMode) =>
+      Bun.stripANSI(
+        renderToString(
+          <PieChart
+            width={16}
+            slices={detailedPieSlices}
+            rasterMode={rasterMode}
+          />,
+          {columns: 16},
+        ),
+      ),
+    );
+    const fallbackCharacters = fallbackChart.replace(/\n/g, '');
+    const sextantCharacters = sextantChart.replace(/\n/g, '');
+
+    expect(octantChart.split('\n')).toHaveLength(8);
+    expect(sextantChart.split('\n')).toHaveLength(8);
+    expect(fallbackChart.split('\n')).toHaveLength(8);
+    expect(octantChart).toMatch(/[\u{1CD00}-\u{1CDE5}]/u);
+    expect(sextantCharacters).toMatch(/[\u{1FB00}-\u{1FB3B}]/u);
+    expect(sextantCharacters).toMatch(
+      /^[ \u{1FB00}-\u{1FB3B}\u2588\u258C\u2590]+$/u,
+    );
+    expect(fallbackCharacters).toMatch(/^[ \u2580\u2584\u2588]+$/u);
+    expect(fallbackCharacters).toMatch(/[\u2580\u2584]/u);
+  });
+
+  it('renders the Tern automatic sextant raster for the dashboard prop', () => {
+    const output = Bun.stripANSI(
+      renderToString(
+        <PieChart
+          width={16}
+          slices={detailedPieSlices}
+          rasterMode={resolvePieRasterMode(true, 3, {
+            TERM: 'xterm-kitty',
+            TERM_PROGRAM: 'tern',
+            TERM_PROGRAM_VERSION: '1.0.8',
+          })}
+        />,
+        {columns: 16},
+      ),
+    );
+    const characters = output.replace(/\n/g, '');
+
+    expect(output.split('\n')).toHaveLength(8);
+    expect(characters).toMatch(/[\u{1FB00}-\u{1FB3B}]/u);
+    expect(characters).toMatch(/^[ \u{1FB00}-\u{1FB3B}\u2588\u258C\u2590]+$/u);
+    expect(characters).not.toMatch(/[\u{1CD00}-\u{1CDE5}]/u);
+  });
+
+  it('renders a single positive slice at width 1 in sextant mode', () => {
+    const output = Bun.stripANSI(
+      renderToString(
+        <PieChart
+          width={1}
+          slices={[{label: 'Only', value: 1, color: '#ff3399'}]}
+          rasterMode="sextant"
+        />,
+        {columns: 1},
+      ),
+    );
+
+    expect(output).toBe('\u{1FB02}');
+  });
+
+  it('paints every slice color into the octant raster', () => {
+    const output = renderToString(
+      <PieChart
+        width={16}
+        slices={detailedPieSlices}
+        rasterMode="octant"
+      />,
+      {columns: 16},
+    );
+    const visible = Bun.stripANSI(output);
+
+    expect(visible.split('\n')).toHaveLength(8);
+    expect(visible).not.toContain('■');
+    if (!hasTrueColor) {
+      return;
+    }
+
+    for (const rgb of ['255;51;153', '153;238;51', '68;51;221']) {
+      expect(output).toMatch(new RegExp(`(?:38|48);2;${rgb}m`));
+    }
+  });
+
+  it('paints every slice color into the sextant raster', () => {
+    const output = renderToString(
+      <PieChart
+        width={16}
+        slices={[
+          {label: 'Input', value: 50, color: '#ff3399'},
+          {label: 'Output', value: 30, color: '#99ee33'},
+          {label: 'Cache Read', value: 20, color: '#4433dd'},
+        ]}
+        rasterMode="sextant"
+      />,
+      {columns: 16},
+    );
+    const visible = Bun.stripANSI(output);
+
+    expect(visible.split('\n')).toHaveLength(8);
+    expect(visible).not.toContain('■');
+    if (!hasTrueColor) {
+      return;
+    }
+
+    for (const rgb of ['255;51;153', '153;238;51', '68;51;221']) {
+      expect(output).toMatch(new RegExp(`(?:38|48);2;${rgb}m`));
+    }
+  });
+
+  it('renders width 15 and width 1 in all modes without wrapping', () => {
+    for (const rasterMode of ['half-block', 'sextant', 'octant'] as const) {
+      const width15Lines = visibleLines(
+        renderToString(
+          <PieChart
+            width={15}
+            slices={detailedPieSlices}
+            rasterMode={rasterMode}
+          />,
+          {columns: 15},
+        ),
+      );
+      expect(width15Lines).toHaveLength(8);
+      expect(width15Lines.every((line) => Bun.stringWidth(line) <= 15)).toBe(
+        true,
+      );
+      expect(width15Lines.some((line) => Bun.stringWidth(line) === 15)).toBe(
+        true,
+      );
+
+      const width1Lines = visibleLines(
+        renderToString(
+          <PieChart
+            width={1}
+            slices={detailedPieSlices}
+            rasterMode={rasterMode}
+          />,
+          {columns: 1},
+        ),
+      );
+      expect(width1Lines).toHaveLength(1);
+      expect(Bun.stringWidth(width1Lines[0] ?? '')).toBe(1);
+    }
+  });
+
+  it('renders No data without raster for all-zero slices in all modes', () => {
+    for (const rasterMode of ['half-block', 'sextant', 'octant'] as const) {
+      const visible = Bun.stripANSI(
+        renderToString(
+          <PieChart
+            width={30}
+            slices={[
+              {label: 'Input', value: 0, color: '#ff3399'},
+              {label: 'Output', value: 0, color: '#99ee33'},
+            ]}
+            rasterMode={rasterMode}
+          />,
+          {columns: 30},
+        ),
+      );
+
+      expect(visible).toContain('No data');
+      expect(visible).not.toMatch(/[\u2580\u2584\u2588]/u);
+      expect(visible).not.toMatch(/[\u{1FB00}-\u{1FB3B}]/u);
+      expect(visible).not.toMatch(/[\u{1CD00}-\u{1CDE5}]/u);
+    }
+  });
+});
+
+describe('getPieSextantGlyph', () => {
+  it('maps masks to the sextant repertoire and classic aliases', () => {
+    const expected: readonly (readonly [number, number])[] = [
+      [0, 0x0020],
+      [1, 0x1fb00],
+      [3, 0x1fb02],
+      [20, 0x1fb13],
+      [21, 0x258c],
+      [22, 0x1fb14],
+      [41, 0x1fb27],
+      [42, 0x2590],
+      [43, 0x1fb28],
+      [62, 0x1fb3b],
+      [63, 0x2588],
+    ];
+    for (const [mask, codepoint] of expected) {
+      expect(getPieSextantGlyph(mask)).toBe(String.fromCodePoint(codepoint));
+    }
+  });
+
+  it('emits one terminal cell for every valid mask', () => {
+    for (let mask = 0; mask < 64; mask += 1) {
+      expect(Bun.stringWidth(getPieSextantGlyph(mask))).toBe(1);
+    }
+  });
+});
+
+describe('resolvePieRasterMode', () => {
+  const cases: readonly {
+    readonly label: string;
+    readonly isTTY?: boolean;
+    readonly colorLevel?: number;
+    readonly env: NodeJS.ProcessEnv;
+    readonly expected: PieRasterMode;
+  }[] = [
+    {
+      label: 'enables octant mode for Ghostty 1.2.0',
+      env: {
+        TERM: 'xterm-ghostty',
+        TERM_PROGRAM: 'ghostty',
+        TERM_PROGRAM_VERSION: '1.2.0',
+      },
+      expected: 'octant',
+    },
+    {
+      label: 'compares Ghostty 1.10.0+build numerically',
+      env: {
+        TERM: 'xterm-ghostty',
+        TERM_PROGRAM: 'ghostty',
+        TERM_PROGRAM_VERSION: '1.10.0+build',
+      },
+      expected: 'octant',
+    },
+    {
+      label: 'keeps half-block mode for Ghostty 1.1.9',
+      env: {
+        TERM: 'xterm-ghostty',
+        TERM_PROGRAM: 'ghostty',
+        TERM_PROGRAM_VERSION: '1.1.9',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'keeps half-block mode when Ghostty omits its version',
+      env: {
+        TERM: 'xterm-ghostty',
+        TERM_PROGRAM: 'ghostty',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'keeps half-block mode for a malformed Ghostty version',
+      env: {
+        TERM: 'xterm-ghostty',
+        TERM_PROGRAM: 'ghostty',
+        TERM_PROGRAM_VERSION: '1.2',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'keeps half-block mode for a Ghostty prerelease version',
+      env: {
+        TERM: 'xterm-ghostty',
+        TERM_PROGRAM: 'ghostty',
+        TERM_PROGRAM_VERSION: '1.2.0-rc.1',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'keeps half-block mode for an unknown terminal',
+      env: {
+        TERM: 'xterm-256color',
+        TERM_PROGRAM: 'iTerm.app',
+        TERM_PROGRAM_VERSION: '3.5.0',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'keeps half-block mode when only TERM=xterm-ghostty is set',
+      env: {TERM: 'xterm-ghostty'},
+      expected: 'half-block',
+    },
+    {
+      label: 'keeps half-block mode inside tmux',
+      env: {
+        TERM: 'xterm-ghostty',
+        TERM_PROGRAM: 'ghostty',
+        TERM_PROGRAM_VERSION: '1.2.0',
+        TMUX: '/tmp/tmux-1000/default,1,0',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'keeps half-block mode inside screen',
+      env: {
+        TERM: 'xterm-ghostty',
+        TERM_PROGRAM: 'ghostty',
+        TERM_PROGRAM_VERSION: '1.2.0',
+        STY: 'screen-123.pts-0.host',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'keeps half-block mode for TERM=screen-256color',
+      env: {
+        TERM: 'screen-256color',
+        TERM_PROGRAM: 'ghostty',
+        TERM_PROGRAM_VERSION: '1.2.0',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'keeps half-block mode for TERM=tmux-256color',
+      env: {
+        TERM: 'tmux-256color',
+        TERM_PROGRAM: 'ghostty',
+        TERM_PROGRAM_VERSION: '1.2.0',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'keeps half-block mode for bare TERM=screen',
+      env: {
+        TERM: 'screen',
+        TERM_PROGRAM: 'ghostty',
+        TERM_PROGRAM_VERSION: '1.2.0',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'keeps half-block mode for bare TERM=tmux',
+      env: {
+        TERM: 'tmux',
+        TERM_PROGRAM: 'ghostty',
+        TERM_PROGRAM_VERSION: '1.2.0',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'ignores empty TMUX and STY values during auto detection',
+      env: {
+        TERM: 'xterm-ghostty',
+        TERM_PROGRAM: 'ghostty',
+        TERM_PROGRAM_VERSION: '1.2.0',
+        TMUX: '',
+        STY: '',
+      },
+      expected: 'octant',
+    },
+    {
+      label: 'keeps half-block mode for redirected output',
+      isTTY: false,
+      env: {
+        TERM: 'xterm-ghostty',
+        TERM_PROGRAM: 'ghostty',
+        TERM_PROGRAM_VERSION: '1.2.0',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'keeps half-block mode for TERM=dumb',
+      env: {
+        TERM: 'dumb',
+        TERM_PROGRAM: 'ghostty',
+        TERM_PROGRAM_VERSION: '1.2.0',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'keeps half-block mode when color is disabled',
+      colorLevel: 0,
+      env: {
+        TERM: 'xterm-ghostty',
+        TERM_PROGRAM: 'ghostty',
+        TERM_PROGRAM_VERSION: '1.2.0',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'honors AGENT_EXPORTER_PIE_DETAIL=half-block on Ghostty',
+      env: {
+        TERM: 'xterm-ghostty',
+        TERM_PROGRAM: 'ghostty',
+        TERM_PROGRAM_VERSION: '1.2.0',
+        AGENT_EXPORTER_PIE_DETAIL: 'half-block',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'honors AGENT_EXPORTER_PIE_DETAIL=octant on another terminal',
+      env: {
+        TERM: 'xterm-256color',
+        AGENT_EXPORTER_PIE_DETAIL: 'octant',
+      },
+      expected: 'octant',
+    },
+    {
+      label: 'forces half-block on redirected output despite octant override',
+      isTTY: false,
+      env: {
+        TERM: 'xterm-256color',
+        AGENT_EXPORTER_PIE_DETAIL: 'octant',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'forces half-block without color despite octant override',
+      colorLevel: 0,
+      env: {
+        TERM: 'xterm-256color',
+        AGENT_EXPORTER_PIE_DETAIL: 'octant',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'forces half-block for TERM=dumb despite octant override',
+      env: {
+        TERM: 'dumb',
+        AGENT_EXPORTER_PIE_DETAIL: 'octant',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'falls through invalid overrides to auto detection',
+      env: {
+        TERM: 'xterm-ghostty',
+        TERM_PROGRAM: 'ghostty',
+        TERM_PROGRAM_VERSION: '1.2.0',
+        AGENT_EXPORTER_PIE_DETAIL: 'invalid',
+      },
+      expected: 'octant',
+    },
+    {
+      label:
+        'falls through invalid overrides to half-block for unknown terminals',
+      env: {
+        TERM: 'xterm-256color',
+        AGENT_EXPORTER_PIE_DETAIL: 'invalid',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'falls through an empty override to auto detection',
+      env: {
+        TERM: 'xterm-ghostty',
+        TERM_PROGRAM: 'ghostty',
+        TERM_PROGRAM_VERSION: '1.2.0',
+        AGENT_EXPORTER_PIE_DETAIL: '',
+      },
+      expected: 'octant',
+    },
+    {
+      label: 'enables sextant mode for Tern 0.9.61 with TERM=xterm-kitty',
+      env: {
+        TERM: 'xterm-kitty',
+        TERM_PROGRAM: 'tern',
+        TERM_PROGRAM_VERSION: '0.9.61',
+      },
+      expected: 'sextant',
+    },
+    {
+      label: 'enables sextant mode for Tern 0.9.61 with TERM=xterm-256color',
+      env: {
+        TERM: 'xterm-256color',
+        TERM_PROGRAM: 'tern',
+        TERM_PROGRAM_VERSION: '0.9.61',
+      },
+      expected: 'sextant',
+    },
+    {
+      label: 'enables sextant mode for a Tern build version',
+      env: {
+        TERM: 'xterm-kitty',
+        TERM_PROGRAM: 'tern',
+        TERM_PROGRAM_VERSION: '1.0.8+build.1',
+      },
+      expected: 'sextant',
+    },
+    {
+      label: 'enables sextant mode for Tern with 16-color output',
+      colorLevel: 1,
+      env: {
+        TERM: 'xterm-256color',
+        TERM_PROGRAM: 'tern',
+        TERM_PROGRAM_VERSION: '1.0.8+build.1',
+      },
+      expected: 'sextant',
+    },
+    {
+      label: 'keeps half-block mode for Tern 0.9.60',
+      env: {
+        TERM: 'xterm-kitty',
+        TERM_PROGRAM: 'tern',
+        TERM_PROGRAM_VERSION: '0.9.60',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'keeps half-block mode when Tern omits its version',
+      env: {
+        TERM: 'xterm-kitty',
+        TERM_PROGRAM: 'tern',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'keeps half-block mode for a short Tern version',
+      env: {
+        TERM: 'xterm-kitty',
+        TERM_PROGRAM: 'tern',
+        TERM_PROGRAM_VERSION: '1.0',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'keeps half-block mode for a prefixed Tern version',
+      env: {
+        TERM: 'xterm-kitty',
+        TERM_PROGRAM: 'tern',
+        TERM_PROGRAM_VERSION: 'v1.0.8',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'keeps half-block mode for a Tern prerelease version',
+      env: {
+        TERM: 'xterm-kitty',
+        TERM_PROGRAM: 'tern',
+        TERM_PROGRAM_VERSION: '1.0.8-rc.1',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'enables sextant mode for the first qualifying WezTerm build',
+      env: {
+        TERM: 'xterm-256color',
+        TERM_PROGRAM: 'WezTerm',
+        TERM_PROGRAM_VERSION: '20210814-124438-54e29167',
+      },
+      expected: 'sextant',
+    },
+    {
+      label: 'enables sextant mode for a later WezTerm build',
+      env: {
+        TERM: 'xterm-256color',
+        TERM_PROGRAM: 'WezTerm',
+        TERM_PROGRAM_VERSION: '20240203-110809-5046fc22',
+      },
+      expected: 'sextant',
+    },
+    {
+      label: 'keeps half-block mode just below the WezTerm build floor',
+      env: {
+        TERM: 'xterm-256color',
+        TERM_PROGRAM: 'WezTerm',
+        TERM_PROGRAM_VERSION: '20210814-124437-54e29167',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'keeps half-block mode when WezTerm omits its version',
+      env: {
+        TERM: 'xterm-256color',
+        TERM_PROGRAM: 'WezTerm',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'keeps half-block mode for a malformed WezTerm build',
+      env: {
+        TERM: 'xterm-256color',
+        TERM_PROGRAM: 'WezTerm',
+        TERM_PROGRAM_VERSION: '20240203-110809-5046f',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'keeps half-block mode for a SemVer WezTerm version',
+      env: {
+        TERM: 'xterm-256color',
+        TERM_PROGRAM: 'WezTerm',
+        TERM_PROGRAM_VERSION: '3.4.0',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'keeps half-block mode when only TERM=xterm-kitty is set',
+      env: {TERM: 'xterm-kitty'},
+      expected: 'half-block',
+    },
+    {
+      label: 'keeps half-block mode when only KITTY_WINDOW_ID is set',
+      env: {
+        TERM: 'xterm-kitty',
+        KITTY_WINDOW_ID: '1',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'keeps half-block mode for VS Code with truecolor output',
+      env: {
+        TERM: 'xterm-256color',
+        TERM_PROGRAM: 'vscode',
+        TERM_PROGRAM_VERSION: '1.96.0',
+        COLORTERM: 'truecolor',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'keeps half-block mode for Tern inside tmux',
+      env: {
+        TERM: 'xterm-kitty',
+        TERM_PROGRAM: 'tern',
+        TERM_PROGRAM_VERSION: '1.0.8',
+        TMUX: '/tmp/tmux-1000/default,1,0',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'keeps half-block mode for Tern inside screen',
+      env: {
+        TERM: 'xterm-kitty',
+        TERM_PROGRAM: 'tern',
+        TERM_PROGRAM_VERSION: '1.0.8',
+        STY: 'screen-123.pts-0.host',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'keeps half-block mode for Tern with TERM=tmux-256color',
+      env: {
+        TERM: 'tmux-256color',
+        TERM_PROGRAM: 'tern',
+        TERM_PROGRAM_VERSION: '1.0.8',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'keeps half-block mode for Tern with TERM=screen-256color',
+      env: {
+        TERM: 'screen-256color',
+        TERM_PROGRAM: 'tern',
+        TERM_PROGRAM_VERSION: '1.0.8',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'honors sextant override inside a multiplexer on a colored TTY',
+      env: {
+        TERM: 'tmux-256color',
+        TERM_PROGRAM: 'tern',
+        TERM_PROGRAM_VERSION: '1.0.8',
+        TMUX: '/tmp/tmux-1000/default,1,0',
+        AGENT_EXPORTER_PIE_DETAIL: 'sextant',
+      },
+      expected: 'sextant',
+    },
+    {
+      label: 'honors half-block override on Tern',
+      env: {
+        TERM: 'xterm-kitty',
+        TERM_PROGRAM: 'tern',
+        TERM_PROGRAM_VERSION: '1.0.8',
+        AGENT_EXPORTER_PIE_DETAIL: 'half-block',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'honors octant override on Tern',
+      env: {
+        TERM: 'xterm-kitty',
+        TERM_PROGRAM: 'tern',
+        TERM_PROGRAM_VERSION: '1.0.8',
+        AGENT_EXPORTER_PIE_DETAIL: 'octant',
+      },
+      expected: 'octant',
+    },
+    {
+      label: 'forces half-block on redirected output despite sextant override',
+      isTTY: false,
+      env: {
+        TERM: 'xterm-kitty',
+        TERM_PROGRAM: 'tern',
+        TERM_PROGRAM_VERSION: '1.0.8',
+        AGENT_EXPORTER_PIE_DETAIL: 'sextant',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'forces half-block without color despite sextant override',
+      colorLevel: 0,
+      env: {
+        TERM: 'xterm-kitty',
+        TERM_PROGRAM: 'tern',
+        TERM_PROGRAM_VERSION: '1.0.8',
+        AGENT_EXPORTER_PIE_DETAIL: 'sextant',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'forces half-block for TERM=dumb despite sextant override',
+      env: {
+        TERM: 'dumb',
+        TERM_PROGRAM: 'tern',
+        TERM_PROGRAM_VERSION: '1.0.8',
+        AGENT_EXPORTER_PIE_DETAIL: 'sextant',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'falls through an unknown override to Tern auto detection',
+      env: {
+        TERM: 'xterm-kitty',
+        TERM_PROGRAM: 'tern',
+        TERM_PROGRAM_VERSION: '1.0.8',
+        AGENT_EXPORTER_PIE_DETAIL: 'invalid',
+      },
+      expected: 'sextant',
+    },
+    {
+      label: 'falls through an empty override to Tern auto detection',
+      env: {
+        TERM: 'xterm-kitty',
+        TERM_PROGRAM: 'tern',
+        TERM_PROGRAM_VERSION: '1.0.8',
+        AGENT_EXPORTER_PIE_DETAIL: '',
+      },
+      expected: 'sextant',
+    },
+  ];
+
+  for (const testCase of cases) {
+    it(testCase.label, () => {
+      expect(
+        resolvePieRasterMode(
+          testCase.isTTY ?? true,
+          testCase.colorLevel ?? 3,
+          testCase.env,
+        ),
+      ).toBe(testCase.expected);
+    });
+  }
 });

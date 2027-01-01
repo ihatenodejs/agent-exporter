@@ -63,13 +63,13 @@ As I do not use all of these harnesses, I cannot maintain all of them at once. P
 ### Supported
 
 - OpenCode
+- Antigravity CLI
 - Codex (via `ccusage codex`)
 - Claude Code (via `ccusage`)
 - Mistral Vibe (`vibe` CLI and T3 Code ACP)
 
 ### Discontinued
 
-- Antigravity CLI (view only; removed for ban risk)
 - Qwen CLI (view only)
 
 ## License

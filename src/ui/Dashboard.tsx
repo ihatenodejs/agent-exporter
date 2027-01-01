@@ -1,5 +1,5 @@
 import chalk from 'chalk';
-import {Box, Text, useApp, useInput} from 'ink';
+import {Box, Text, useApp, useInput, useStdout} from 'ink';
 import {memo, useState, useEffect, useCallback, useMemo, useRef} from 'react';
 
 import {getModelDisplayName} from '../core/database/model-labels';
@@ -10,6 +10,7 @@ import {
   formatTokens,
   formatCurrency,
 } from './formatters';
+import {resolvePieRasterMode} from './pie-raster-mode';
 import {PIE_RASTER_HEIGHT, PieChart} from './PieChart';
 import {
   measureTableColumns,
@@ -518,12 +519,18 @@ export const Dashboard = ({
   pricingWarning = null,
 }: DashboardProps): ReactElement => {
   const {exit} = useApp();
+  const {stdout} = useStdout();
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [refreshInterval, setRefreshInterval] = useState(30); // seconds
   const [showHelp, setShowHelp] = useState(false);
   const [viewMode, setViewMode] = useState<ViewMode>('overview');
   const [, setRedrawNonce] = useState(0);
   const {columns, rows} = useTerminalSize(60, onClearScreen);
+  const pieRasterMode = resolvePieRasterMode(
+    (stdout as Partial<NodeJS.WriteStream>).isTTY === true,
+    chalk.level,
+    process.env,
+  );
   const terminalWidth = columns > 0 ? columns : DEFAULT_LAYOUT.minWidth;
   const terminalHeight = rows > 0 ? rows : DEFAULT_LAYOUT.minHeight;
 
@@ -1437,6 +1444,7 @@ export const Dashboard = ({
             showLegend
             showPercentages
             fitLegend
+            rasterMode={pieRasterMode}
           />
         </Box>
       </Box>
@@ -1547,6 +1555,7 @@ export const Dashboard = ({
                 showLegend
                 showPercentages
                 fitLegend
+                rasterMode={pieRasterMode}
               />
             </Box>
           );
@@ -1725,6 +1734,7 @@ export const Dashboard = ({
                   showLegend
                   showPercentages
                   fitLegend
+                  rasterMode={pieRasterMode}
                 />
               </Box>
             ))}

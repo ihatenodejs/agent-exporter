@@ -1,6 +1,10 @@
 import {Box, Text} from 'ink';
 import {memo, useMemo, useRef} from 'react';
 
+import {getPieOctantGlyph} from './pie-octants';
+import {getPieSextantGlyph} from './pie-sextants';
+
+import type {PieRasterMode} from './pie-raster-mode';
 import type {ReactElement} from 'react';
 
 export interface PieChartSlice {
@@ -19,6 +23,7 @@ interface PieChartProps {
   readonly showLegend?: boolean;
   readonly showPercentages?: boolean;
   readonly fitLegend?: boolean;
+  readonly rasterMode?: PieRasterMode;
 }
 
 interface NormalizedSlice extends PieChartSlice {
@@ -151,9 +156,153 @@ const getSliceAtSample = (
   return slices.at(-1);
 };
 
+const createHalfBlockCell = (
+  upper: ColoredSlice | undefined,
+  lower: ColoredSlice | undefined,
+): RasterRun => {
+  if (!upper && !lower) {
+    return {text: ' '};
+  } else if (upper && !lower) {
+    return {text: '▀', foreground: upper.resolvedColor};
+  } else if (!upper && lower) {
+    return {text: '▄', foreground: lower.resolvedColor};
+  } else if (upper?.resolvedColor === lower?.resolvedColor) {
+    return {text: '█', foreground: upper?.resolvedColor};
+  } else {
+    return {
+      text: '▀',
+      foreground: upper?.resolvedColor,
+      background: lower?.resolvedColor,
+    };
+  }
+};
+
+interface MosaicColorStats {
+  count: number;
+  readonly firstIndex: number;
+  mask: number;
+  smallestSliceValue: number;
+}
+
+const getMostFrequentColor = (
+  stats: ReadonlyMap<string, MosaicColorStats>,
+): string => {
+  let winner = '';
+  let winnerStats: MosaicColorStats | undefined;
+
+  for (const [color, colorStats] of stats) {
+    if (
+      !winnerStats ||
+      colorStats.count > winnerStats.count ||
+      (colorStats.count === winnerStats.count &&
+        colorStats.firstIndex < winnerStats.firstIndex)
+    ) {
+      winner = color;
+      winnerStats = colorStats;
+    }
+  }
+
+  return winner;
+};
+
+const createMosaicCell = (
+  samples: readonly (ColoredSlice | undefined)[],
+  glyphForMask: (mask: number) => string,
+): RasterRun => {
+  const stats = new Map<string, MosaicColorStats>();
+  let insideCount = 0;
+  let insideMask = 0;
+
+  for (let bit = 0; bit < samples.length; bit += 1) {
+    const sample = samples[bit];
+    if (!sample) {
+      continue;
+    }
+
+    insideCount += 1;
+    insideMask |= 1 << bit;
+
+    const existing = stats.get(sample.resolvedColor);
+    if (existing) {
+      existing.count += 1;
+      existing.mask |= 1 << bit;
+      existing.smallestSliceValue = Math.min(
+        existing.smallestSliceValue,
+        sample.value,
+      );
+    } else {
+      stats.set(sample.resolvedColor, {
+        count: 1,
+        firstIndex: bit,
+        mask: 1 << bit,
+        smallestSliceValue: sample.value,
+      });
+    }
+  }
+
+  if (insideCount === 0) {
+    return {text: ' '};
+  }
+
+  if (insideCount < samples.length) {
+    return {
+      text: glyphForMask(insideMask),
+      foreground: getMostFrequentColor(stats),
+    };
+  }
+
+  if (stats.size === 1) {
+    return {text: '█', foreground: getMostFrequentColor(stats)};
+  }
+
+  const background = getMostFrequentColor(stats);
+
+  if (stats.size === 2) {
+    let foreground = '';
+    let foregroundMask = 0;
+    for (const [color, colorStats] of stats) {
+      if (color !== background) {
+        foreground = color;
+        foregroundMask = colorStats.mask;
+      }
+    }
+    return {
+      text: glyphForMask(foregroundMask),
+      foreground,
+      background,
+    };
+  }
+
+  let foreground = '';
+  let foregroundMask = 0;
+  let foregroundStats: MosaicColorStats | undefined;
+  for (const [color, colorStats] of stats) {
+    if (color === background) {
+      continue;
+    }
+    if (
+      !foregroundStats ||
+      colorStats.smallestSliceValue < foregroundStats.smallestSliceValue ||
+      (colorStats.smallestSliceValue === foregroundStats.smallestSliceValue &&
+        colorStats.firstIndex < foregroundStats.firstIndex)
+    ) {
+      foreground = color;
+      foregroundMask = colorStats.mask;
+      foregroundStats = colorStats;
+    }
+  }
+
+  return {
+    text: glyphForMask(foregroundMask),
+    foreground,
+    background,
+  };
+};
+
 const createRasterRows = (
   slices: readonly ColoredSlice[],
   diameter: number,
+  rasterMode: PieRasterMode,
 ): RasterRun[][] => {
   const total = slices.reduce((sum, slice) => sum + slice.value, 0);
   const proportionalSlices = slices.map((slice) => ({
@@ -161,43 +310,66 @@ const createRasterRows = (
     value: slice.value / total,
   }));
   const rows: RasterRun[][] = [];
-
-  for (let y = 0; y < diameter; y += 2) {
-    const runs: RasterRun[] = [];
-    for (let x = 0; x < diameter; x += 1) {
-      const upper = getSliceAtSample(proportionalSlices, x, y, diameter);
-      const lower =
-        y + 1 < diameter
-          ? getSliceAtSample(proportionalSlices, x, y + 1, diameter)
-          : undefined;
-
-      let cell: RasterRun;
-      if (!upper && !lower) {
-        cell = {text: ' '};
-      } else if (upper && !lower) {
-        cell = {text: '▀', foreground: upper.resolvedColor};
-      } else if (!upper && lower) {
-        cell = {text: '▄', foreground: lower.resolvedColor};
-      } else if (upper?.resolvedColor === lower?.resolvedColor) {
-        cell = {text: '█', foreground: upper?.resolvedColor};
-      } else {
-        cell = {
-          text: '▀',
-          foreground: upper?.resolvedColor,
-          background: lower?.resolvedColor,
+  const rowCount = Math.ceil(diameter / 2);
+  const sampleDiameter = diameter * 2;
+  const details =
+    rasterMode === 'half-block'
+      ? undefined
+      : {
+          subcellRows: rasterMode === 'sextant' ? 3 : 4,
+          glyphForMask:
+            rasterMode === 'sextant' ? getPieSextantGlyph : getPieOctantGlyph,
+          samples: [] as (ColoredSlice | undefined)[],
         };
-      }
 
-      const previous = runs.at(-1);
-      if (
-        previous &&
-        previous.foreground === cell.foreground &&
-        previous.background === cell.background
-      ) {
-        runs[runs.length - 1] = {...previous, text: previous.text + cell.text};
+  const appendCell = (runs: RasterRun[], cell: RasterRun): void => {
+    const previous = runs.at(-1);
+    if (
+      previous &&
+      previous.foreground === cell.foreground &&
+      previous.background === cell.background
+    ) {
+      runs[runs.length - 1] = {...previous, text: previous.text + cell.text};
+    } else {
+      runs.push(cell);
+    }
+  };
+
+  for (let row = 0; row < rowCount; row += 1) {
+    const runs: RasterRun[] = [];
+    for (let column = 0; column < diameter; column += 1) {
+      let cell: RasterRun;
+      if (!details) {
+        const y = row * 2;
+        const upper = getSliceAtSample(proportionalSlices, column, y, diameter);
+        const lower =
+          y + 1 < diameter
+            ? getSliceAtSample(proportionalSlices, column, y + 1, diameter)
+            : undefined;
+        cell = createHalfBlockCell(upper, lower);
       } else {
-        runs.push(cell);
+        details.samples.length = 0;
+        for (let dy = 0; dy < details.subcellRows; dy += 1) {
+          for (let dx = 0; dx < 2; dx += 1) {
+            const sampleX = column * 2 + dx;
+            const sampleY =
+              ((row * details.subcellRows + dy + 0.5) * 4) /
+              details.subcellRows;
+            details.samples.push(
+              sampleY >= sampleDiameter
+                ? undefined
+                : getSliceAtSample(
+                    proportionalSlices,
+                    sampleX,
+                    sampleY - 0.5,
+                    sampleDiameter,
+                  ),
+            );
+          }
+        }
+        cell = createMosaicCell(details.samples, details.glyphForMask);
       }
+      appendCell(runs, cell);
     }
     rows.push(runs);
   }
@@ -213,6 +385,7 @@ export const PieChart = memo(function PieChart({
   showLegend = false,
   showPercentages = false,
   fitLegend = false,
+  rasterMode = 'half-block',
 }: PieChartProps): ReactElement {
   const isLeftAligned = align === 'left';
   const generatedColors = useRef(new Map<string, string>());
@@ -349,8 +522,11 @@ export const PieChart = memo(function PieChart({
   }, [boundedWidth, coloredSlices, showLegend, showPercentages, fitLegend]);
 
   const rasterRows = useMemo(
-    () => createRasterRows(coloredSlices, layout.diameter),
-    [coloredSlices, layout.diameter],
+    () =>
+      coloredSlices.length === 0
+        ? []
+        : createRasterRows(coloredSlices, layout.diameter, rasterMode),
+    [coloredSlices, layout.diameter, rasterMode],
   );
 
   const pie = (
