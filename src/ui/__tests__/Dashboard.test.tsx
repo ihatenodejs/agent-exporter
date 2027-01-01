@@ -512,14 +512,23 @@ describe('Dashboard charts', () => {
 
     expect(tableHeadingLine).toBeDefined();
     expect(chartTitleLine).toBeDefined();
-    expect(chartTitleLine?.indexOf('Tokens')).toBe(
-      (tableHeadingLine?.indexOf('▸ Quick Stats') ?? 0) + 18,
+    if (!tableHeadingLine || !chartTitleLine) {
+      throw new Error('Expected wide-layout heading lines');
+    }
+    const headingDisplayColumn = (line: string, heading: string): number => {
+      const headingIndex = line.indexOf(heading);
+      expect(headingIndex).toBeGreaterThanOrEqual(0);
+      return Bun.stringWidth(line.slice(0, headingIndex));
+    };
+
+    expect(headingDisplayColumn(chartTitleLine, 'Tokens')).toBe(
+      headingDisplayColumn(tableHeadingLine, '▸ Quick Stats') + 18,
     );
-    expect(chartTitleLine?.indexOf('Providers')).toBe(
-      (tableHeadingLine?.indexOf('▸ Top Providers') ?? 0) + 18,
+    expect(headingDisplayColumn(chartTitleLine, 'Providers')).toBe(
+      headingDisplayColumn(tableHeadingLine, '▸ Top Providers') + 18,
     );
-    expect(chartTitleLine?.indexOf('Models')).toBe(
-      (tableHeadingLine?.indexOf('▸ Top Models') ?? 0) + 18,
+    expect(headingDisplayColumn(chartTitleLine, 'Models')).toBe(
+      headingDisplayColumn(tableHeadingLine, '▸ Top Models') + 18,
     );
   });
 

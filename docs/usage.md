@@ -89,6 +89,27 @@ Options:
 - `-d, --db <path>` - Custom database path
 - `--use-raw-labels` - Display raw model identifiers instead of friendly labels
 
+Pie charts choose a glyph density from the terminal identity:
+
+- Ghostty stable `1.2.0` or newer draws octants (`octant`).
+- Tern stable `0.9.61` or newer draws sextants (`sextant`).
+- WezTerm builds from `20210814-124438` onward draw sextants (`sextant`).
+- Other terminals, unknown versions, and profiles with custom glyph fonts or
+  unsupported renderers use half blocks (`half-block`). tmux and screen also use
+  half blocks because they can hide the terminal identity; SSH and shared panes
+  can likewise hide or stale it.
+
+Set `AGENT_EXPORTER_PIE_DETAIL=half-block` to disable high detail:
+
+```bash
+AGENT_EXPORTER_PIE_DETAIL=half-block agent-exporter live
+```
+
+Use `AGENT_EXPORTER_PIE_DETAIL=sextant` or `octant` manually only when the
+visible client draws the corresponding glyphs. The hard fallback to half blocks
+for redirected output, disabled color, and `TERM=dumb` still wins over the
+override.
+
 #### Today's Usage
 
 ```bash
