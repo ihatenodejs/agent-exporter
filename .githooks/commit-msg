@@ -8,14 +8,22 @@
 
 set -u
 
-if [ "${AGENT_EXPORTER_SKIP_HOOKS:-}" = "1" ] ||
-  [ "${AGENT_EXPORTER_SKIP_HOOKS:-}" = "true" ]; then
-  printf 'commit-msg: skipped (AGENT_EXPORTER_SKIP_HOOKS)\n'
-  exit 0
-fi
+to_lower_trimmed() {
+  printf '%s' "$1" | tr '[:upper:]' '[:lower:]' |
+    sed 's/^[[:space:]]*//; s/[[:space:]]*$//'
+}
 
-case "${CI:-}" in
-  1 | true)
+skip_value=$(to_lower_trimmed "${AGENT_EXPORTER_SKIP_HOOKS:-}")
+case "$skip_value" in
+  1 | true | yes)
+    printf 'commit-msg: skipped (AGENT_EXPORTER_SKIP_HOOKS)\n'
+    exit 0
+    ;;
+esac
+
+ci_value=$(to_lower_trimmed "${CI:-}")
+case "$ci_value" in
+  1 | true | yes)
     printf 'commit-msg: skipped (CI)\n'
     exit 0
     ;;
@@ -43,7 +51,8 @@ if printf '%s\n' "$subject" | grep -Eq "$type_pattern"; then
   exit 0
 fi
 
-if printf '%s\n' "$subject" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+'; then
+if printf '%s\n' "$subject" |
+  grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?(\+[A-Za-z0-9.-]+)?$'; then
   exit 0
 fi
 

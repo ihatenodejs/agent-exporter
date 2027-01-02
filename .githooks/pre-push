@@ -8,14 +8,22 @@
 
 set -u
 
-if [ "${AGENT_EXPORTER_SKIP_HOOKS:-}" = "1" ] ||
-  [ "${AGENT_EXPORTER_SKIP_HOOKS:-}" = "true" ]; then
-  printf 'pre-push: skipped (AGENT_EXPORTER_SKIP_HOOKS)\n'
-  exit 0
-fi
+to_lower_trimmed() {
+  printf '%s' "$1" | tr '[:upper:]' '[:lower:]' |
+    sed 's/^[[:space:]]*//; s/[[:space:]]*$//'
+}
 
-case "${CI:-}" in
-  1 | true)
+skip_value=$(to_lower_trimmed "${AGENT_EXPORTER_SKIP_HOOKS:-}")
+case "$skip_value" in
+  1 | true | yes)
+    printf 'pre-push: skipped (AGENT_EXPORTER_SKIP_HOOKS)\n'
+    exit 0
+    ;;
+esac
+
+ci_value=$(to_lower_trimmed "${CI:-}")
+case "$ci_value" in
+  1 | true | yes)
     printf 'pre-push: skipped (CI)\n'
     exit 0
     ;;
