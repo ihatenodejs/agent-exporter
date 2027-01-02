@@ -320,15 +320,17 @@ export const StatsApp = ({
       </Section>
 
       <Section title="Projects">
-        {projectRows.length > 0 ? (
+        {summary.projectRows.length > 0 ? (
           <Box flexDirection="column">
-            <Table
-              data={projectRows.map((row) =>
-                buildUsageRow(row, {
-                  displayName: projectLabels.get(row.name) ?? row.name,
-                }),
-              )}
-            />
+            {projectRows.length > 0 ? (
+              <Table
+                data={projectRows.map((row) =>
+                  buildUsageRow(row, {
+                    displayName: projectLabels.get(row.name) ?? row.name,
+                  }),
+                )}
+              />
+            ) : null}
             {projectsHidden > 0 ? (
               <Text color="gray">
                 {`+${projectsHidden} more project${projectsHidden === 1 ? '' : 's'} hidden (use --show-hidden)`}

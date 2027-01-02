@@ -6,17 +6,22 @@ import {join} from 'node:path';
 import {afterAll, describe, expect, test} from 'bun:test';
 
 import {type CommandRunner} from './promote-release';
-import {sha256Hex} from './release-manifest';
+import {RELEASE_MANIFEST_TARGETS, sha256Hex} from './release-manifest';
 import {
   CHECKSUMS_FILE_NAME,
+  COMPAT_ALIAS_FILE_NAME,
+  NATIVE_TARGETS,
   NPM_PACKAGE_NAME,
   RELEASE_MANIFEST_FILE_NAME,
+  RELEASE_NOTES_FILE_NAME,
   assembleReleaseManifest,
   describeArtifact,
   writeChecksumsFile,
 } from './release-package';
 import {
   channelForRef,
+  compareSemver,
+  expectedReleaseArtifactNames,
   formatPublishSummary,
   parseMode,
   parsePublishArguments,
@@ -35,13 +40,13 @@ import {
 
 const GH_STUB = String.raw`#!/usr/bin/env bun
 import {createHash} from 'node:crypto';
-import {existsSync, readFileSync, writeFileSync} from 'node:fs';
-import {basename} from 'node:path';
+import {existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
+import {basename, join} from 'node:path';
 
 const statePath = (process.env.FAKE_STATE_DIR || '.') + '/gh.json';
 const state = existsSync(statePath)
   ? JSON.parse(readFileSync(statePath, 'utf8'))
-  : {releases: {}, pullRequests: [], calls: [], nextPr: 1};
+  : {releases: {}, pullRequests: [], calls: [], nextPr: 1, nextAssetId: 1};
 const args = process.argv.slice(2);
 state.calls.push(['gh'].concat(args));
 
@@ -75,7 +80,15 @@ if (args[0] === 'release' && args[1] === 'view') {
   }
   ok(
     JSON.stringify({
-      assets: release.assets,
+      assets: release.assets.map(function (asset) {
+        return {
+          digest: asset.digest,
+          id: asset.id,
+          name: asset.name,
+          size: asset.size,
+          state: asset.state,
+        };
+      }),
       isDraft: release.isDraft,
       isPrerelease: release.isPrerelease,
       targetCommitish: release.targetCommitish,
@@ -113,10 +126,90 @@ if (args[0] === 'release' && args[1] === 'upload') {
       fail('asset ' + name + ' already exists with different bytes');
     }
     if (existing === undefined) {
-      release.assets.push({digest: digest, name: name, size: bytes.byteLength});
+      const id = state.nextAssetId || 1;
+      state.nextAssetId = id + 1;
+      release.assets.push({
+        content: bytes.toString('base64'),
+        digest: digest,
+        id: id,
+        name: name,
+        size: bytes.byteLength,
+        state: 'uploaded',
+      });
     }
   }
   ok('');
+}
+
+if (args[0] === 'release' && args[1] === 'download') {
+  const tag = args[2];
+  const release = state.releases[tag];
+  if (release === undefined) {
+    fail('release not found');
+  }
+  const pattern = flag('--pattern');
+  const dir = flag('--dir');
+  const asset = release.assets.find(function (entry) {
+    return entry.name === pattern;
+  });
+  if (asset === undefined) {
+    fail('asset ' + pattern + ' not found');
+  }
+  if (typeof asset.content !== 'string') {
+    fail('asset ' + asset.name + ' has no downloadable content');
+  }
+  mkdirSync(dir, {recursive: true});
+  writeFileSync(join(dir, asset.name), Buffer.from(asset.content, 'base64'));
+  ok('');
+}
+
+if (args[0] === 'api') {
+  const methodIndex = args.indexOf('--method');
+  const method = methodIndex === -1 ? 'GET' : args[methodIndex + 1] || 'GET';
+  const path = args.find(function (arg) {
+    return arg.indexOf('repos/') === 0;
+  });
+  if (path === undefined) {
+    fail('unsupported gh api invocation: ' + args.join(' '));
+  }
+  const match = /^repos\/[^/]+\/[^/]+\/releases\/assets\/(\d+)$/.exec(path);
+  if (match === null) {
+    fail('unsupported gh api path: ' + path);
+  }
+  const id = Number(match[1]);
+  let owner;
+  let found;
+  for (const tag of Object.keys(state.releases)) {
+    const release = state.releases[tag];
+    if (release === undefined || found !== undefined) {
+      continue;
+    }
+    const asset = release.assets.find(function (entry) {
+      return entry.id === id;
+    });
+    if (asset !== undefined) {
+      owner = release;
+      found = asset;
+    }
+  }
+  if (found === undefined || owner === undefined) {
+    fail('asset ' + id + ' not found');
+  }
+  if (method === 'DELETE') {
+    owner.assets = owner.assets.filter(function (entry) {
+      return entry.id !== id;
+    });
+    ok('');
+  }
+  ok(
+    JSON.stringify({
+      digest: found.digest === undefined ? null : found.digest,
+      id: found.id,
+      name: found.name,
+      size: found.size,
+      state: found.state === undefined ? 'uploaded' : found.state,
+    }),
+  );
 }
 
 if (args[0] === 'release' && args[1] === 'edit') {
@@ -192,6 +285,13 @@ function flag(name) {
   return index === -1 ? undefined : args[index + 1];
 }
 
+if (args[0] === 'dist-tag' && args[1] === 'ls') {
+  const lines = Object.keys(state.distTags).map(function (tag) {
+    return tag + ': ' + state.distTags[tag];
+  });
+  ok(lines.length === 0 ? '' : lines.join('\n'));
+}
+
 if (args[0] === 'view') {
   const spec = args[1] || '';
   if (spec === 'agent-exporter') {
@@ -252,8 +352,17 @@ async function expectRejection(
   expect(message).toContain(expected);
 }
 
+interface FakeAsset {
+  readonly content?: string;
+  readonly digest?: string;
+  readonly id?: number;
+  readonly name: string;
+  readonly size: number;
+  readonly state?: string;
+}
+
 interface FakeRelease {
-  readonly assets: readonly {digest: string; name: string; size: number}[];
+  readonly assets: readonly FakeAsset[];
   readonly isDraft: boolean;
   readonly isPrerelease: boolean;
   readonly targetCommitish: string;
@@ -277,6 +386,7 @@ interface FakeNpmState {
 
 interface ScenarioOptions {
   readonly channel: 'stable' | 'dev';
+  readonly manifestMutation?: (manifest: Record<string, unknown>) => void;
   readonly version?: string;
 }
 
@@ -342,7 +452,8 @@ function spawn(
 }
 
 async function createScenario(options: ScenarioOptions): Promise<Scenario> {
-  const version = options.version ?? '1.2.3';
+  const version =
+    options.version ?? (options.channel === 'dev' ? '1.2.3-dev.1' : '1.2.3');
   const channel = options.channel;
   const branch = channel === 'stable' ? 'release/main' : 'release/dev';
   const directory = await mkdtemp(join(tmpdir(), 'agent-exporter-publish-'));
@@ -389,18 +500,20 @@ async function createScenario(options: ScenarioOptions): Promise<Scenario> {
     `synthetic tarball for ${version}\n`,
     'utf8',
   );
+  for (const target of NATIVE_TARGETS) {
+    await writeFile(
+      join(artifacts, target.archiveName),
+      `synthetic archive for ${target.target}\n`,
+      'utf8',
+    );
+  }
   await writeFile(
-    join(artifacts, 'agent-exporter-linux-x64.tar.gz'),
-    'synthetic linux archive\n',
-    'utf8',
-  );
-  await writeFile(
-    join(artifacts, 'agent-exporter'),
+    join(artifacts, COMPAT_ALIAS_FILE_NAME),
     'synthetic linux binary\n',
     'utf8',
   );
   await writeFile(
-    join(artifacts, 'RELEASE_NOTES.md'),
+    join(artifacts, RELEASE_NOTES_FILE_NAME),
     `${RELEASE_NOTES}\n`,
     'utf8',
   );
@@ -410,12 +523,15 @@ async function createScenario(options: ScenarioOptions): Promise<Scenario> {
 
   const inputs = [
     {kind: 'npm-tarball' as const, relativePath: tarballName},
-    {
+    ...NATIVE_TARGETS.map((target) => ({
       kind: 'native-archive' as const,
-      relativePath: 'agent-exporter-linux-x64.tar.gz',
+      relativePath: target.archiveName,
+    })),
+    {
+      kind: 'compat-alias' as const,
+      relativePath: COMPAT_ALIAS_FILE_NAME,
     },
-    {kind: 'compat-alias' as const, relativePath: 'agent-exporter'},
-    {kind: 'release-notes' as const, relativePath: 'RELEASE_NOTES.md'},
+    {kind: 'release-notes' as const, relativePath: RELEASE_NOTES_FILE_NAME},
   ];
   const described = [];
   for (const input of inputs) {
@@ -441,12 +557,12 @@ async function createScenario(options: ScenarioOptions): Promise<Scenario> {
     channel,
     directory: artifacts,
     packageJsonPath: join(work, 'package.json'),
-    releaseNotesPath: join(artifacts, 'RELEASE_NOTES.md'),
+    releaseNotesPath: join(artifacts, RELEASE_NOTES_FILE_NAME),
     repository: REPOSITORY,
     runAttempt: '1',
     runId: RELEASE_RUN_ID,
     sourceSha,
-    targets: ['linux-x64'],
+    targets: [...RELEASE_MANIFEST_TARGETS],
     toolchain: {bun: '1.4.5', node: '24.18.1', npm: '11.6.0'},
     version,
   });
@@ -455,9 +571,13 @@ async function createScenario(options: ScenarioOptions): Promise<Scenario> {
       `fixture manifest is invalid: ${assembly.errors.join('; ')}`,
     );
   }
+  const manifestRecord = JSON.parse(
+    JSON.stringify(assembly.manifest),
+  ) as Record<string, unknown>;
+  options.manifestMutation?.(manifestRecord);
   await writeFile(
     join(artifacts, RELEASE_MANIFEST_FILE_NAME),
-    `${JSON.stringify(assembly.manifest, undefined, 2)}\n`,
+    `${JSON.stringify(manifestRecord, undefined, 2)}\n`,
     'utf8',
   );
   const manifestBytes = await readFile(
@@ -604,6 +724,80 @@ function countCalls(
       call[1] === verb &&
       (noun === undefined || call[2] === noun),
   ).length;
+}
+
+interface MutableAsset {
+  content?: string;
+  digest?: string;
+  id?: number;
+  name: string;
+  size: number;
+  state?: string;
+}
+
+interface MutableGhState {
+  readonly releases: Record<
+    string,
+    | {assets: MutableAsset[]; isDraft: boolean; isPrerelease: boolean}
+    | undefined
+  >;
+}
+
+function channelNoteRef(scenario: Scenario): string {
+  return `refs/notes/semantic-release-v${scenario.version}`;
+}
+
+function pushChannelNote(
+  scenario: Scenario,
+  payload: string,
+  revision: string = scenario.sourceSha,
+): void {
+  scenario.git([
+    'notes',
+    '--ref',
+    `semantic-release-v${scenario.version}`,
+    'add',
+    '-f',
+    '-m',
+    payload,
+    revision,
+  ]);
+  scenario.git(['push', 'origin', channelNoteRef(scenario)]);
+}
+
+async function mutateGhState(
+  scenario: Scenario,
+  mutate: (state: MutableGhState) => void,
+): Promise<void> {
+  const path = join(scenario.stateDirectory, 'gh.json');
+  const state = JSON.parse(await readFile(path, 'utf8')) as MutableGhState;
+  mutate(state);
+  await writeFile(path, JSON.stringify(state), 'utf8');
+}
+
+async function expectNoRemoteState(scenario: Scenario): Promise<void> {
+  const ghState = await readFile(
+    join(scenario.stateDirectory, 'gh.json'),
+  ).catch(() => undefined);
+  const npmState = await readFile(
+    join(scenario.stateDirectory, 'npm.json'),
+  ).catch(() => undefined);
+  expect(ghState).toBeUndefined();
+  expect(npmState).toBeUndefined();
+  expect(scenario.git(['ls-remote', '--tags', 'origin'])).not.toContain(
+    `refs/tags/v${scenario.version}`,
+  );
+}
+
+function releaseForScenario(
+  state: MutableGhState,
+  scenario: Scenario,
+): {assets: MutableAsset[]; isDraft: boolean; isPrerelease: boolean} {
+  const release = state.releases[`v${scenario.version}`];
+  if (release === undefined) {
+    throw new Error('fixture release is missing');
+  }
+  return release;
 }
 
 afterAll(async () => {
@@ -974,6 +1168,433 @@ describe('release publication', () => {
     ).catch(() => undefined);
     expect(npmState).toBeUndefined();
   });
+
+  test('a manifest omitting the checksum entry fails before any remote read or write', async () => {
+    const scenario = await createScenario({
+      channel: 'stable',
+      manifestMutation: (manifest) => {
+        const files = manifest.files as Record<string, unknown>[];
+        manifest.files = files.filter((file) => file.kind !== 'checksums');
+      },
+    });
+
+    await expectRejection(
+      () => publishOrRecoverRelease(scenario.request, {run: scenario.run}),
+      CHECKSUMS_FILE_NAME,
+    );
+    await expectNoRemoteState(scenario);
+  });
+
+  test('a manifest omitting a target archive fails before any remote read or write', async () => {
+    const scenario = await createScenario({
+      channel: 'stable',
+      manifestMutation: (manifest) => {
+        const files = manifest.files as Record<string, unknown>[];
+        manifest.files = files.filter(
+          (file) => file.relativePath !== 'agent-exporter-windows-x64.zip',
+        );
+      },
+    });
+
+    await expectRejection(
+      () => publishOrRecoverRelease(scenario.request, {run: scenario.run}),
+      'agent-exporter-windows-x64.zip',
+    );
+    await expectNoRemoteState(scenario);
+  });
+
+  test('a manifest listing an extra artifact fails before any remote read or write', async () => {
+    const scenario = await createScenario({
+      channel: 'stable',
+      manifestMutation: (manifest) => {
+        const files = manifest.files as Record<string, unknown>[];
+        files.push({
+          relativePath: 'extra.txt',
+          byteLength: 1,
+          sha256: 'a'.repeat(64),
+          kind: 'checksums',
+        });
+        manifest.files = files;
+      },
+    });
+
+    await expectRejection(
+      () => publishOrRecoverRelease(scenario.request, {run: scenario.run}),
+      'extra.txt',
+    );
+    await expectNoRemoteState(scenario);
+  });
+
+  test('reads dist-tags without requiring a latest tag', async () => {
+    const scenario = await createScenario({channel: 'dev'});
+    await writeFile(
+      join(scenario.stateDirectory, 'npm.json'),
+      JSON.stringify({
+        calls: [],
+        distTags: {dev: scenario.version},
+        published: {
+          [scenario.version]: {
+            integrity: await publishedIntegrity(
+              scenario.artifacts,
+              scenario.version,
+            ),
+          },
+        },
+      }),
+      'utf8',
+    );
+
+    const outcome = await publishOrRecoverRelease(scenario.request, {
+      run: scenario.run,
+    });
+    expect(outcome.actions).toContain(
+      `npm:verified ${NPM_PACKAGE_NAME}@${scenario.version} (dev)`,
+    );
+    const npm = await scenario.npm();
+    expect(
+      npm.calls.some(
+        (call) =>
+          call[0] === 'npm' && call[1] === 'dist-tag' && call[2] === 'ls',
+      ),
+    ).toBe(true);
+    expect(npm.distTags.latest).toBeUndefined();
+  });
+
+  test('refuses to move the latest dist-tag backwards', async () => {
+    const scenario = await createScenario({
+      channel: 'stable',
+      version: '1.5.0',
+    });
+    await writeFile(
+      join(scenario.stateDirectory, 'npm.json'),
+      JSON.stringify({
+        calls: [],
+        distTags: {latest: '2.0.0'},
+        published: {},
+      }),
+      'utf8',
+    );
+
+    await expectRejection(
+      () => publishOrRecoverRelease(scenario.request, {run: scenario.run}),
+      'refusing to publish 1.5.0',
+    );
+    const npm = await scenario.npm();
+    expect(countCalls(npm.calls, 'npm', 'publish')).toBe(0);
+  });
+
+  test('refuses to move the dev dist-tag backwards across prereleases', async () => {
+    const scenario = await createScenario({
+      channel: 'dev',
+      version: '1.1.0-dev.4',
+    });
+    await writeFile(
+      join(scenario.stateDirectory, 'npm.json'),
+      JSON.stringify({
+        calls: [],
+        distTags: {dev: '1.1.0-dev.5'},
+        published: {},
+      }),
+      'utf8',
+    );
+
+    await expectRejection(
+      () => publishOrRecoverRelease(scenario.request, {run: scenario.run}),
+      'refusing to publish 1.1.0-dev.4',
+    );
+    const npm = await scenario.npm();
+    expect(countCalls(npm.calls, 'npm', 'publish')).toBe(0);
+  });
+
+  test('rejects an existing dev version that is also the latest tag', async () => {
+    const scenario = await createScenario({channel: 'dev'});
+    await writeFile(
+      join(scenario.stateDirectory, 'npm.json'),
+      JSON.stringify({
+        calls: [],
+        distTags: {dev: scenario.version, latest: scenario.version},
+        published: {
+          [scenario.version]: {
+            integrity: await publishedIntegrity(
+              scenario.artifacts,
+              scenario.version,
+            ),
+          },
+        },
+      }),
+      'utf8',
+    );
+
+    await expectRejection(
+      () => publishOrRecoverRelease(scenario.request, {run: scenario.run}),
+      'dist-tag "latest"',
+    );
+    const npm = await scenario.npm();
+    expect(countCalls(npm.calls, 'npm', 'publish')).toBe(0);
+  });
+
+  test('a metadata-only successor branch is accepted on retry', async () => {
+    const scenario = await createScenario({channel: 'stable'});
+    await publishOrRecoverRelease(scenario.request, {run: scenario.run});
+    const tip = scenario.branchTip();
+    expect(tip).not.toBe(scenario.sourceSha);
+
+    const outcome = await publishOrRecoverRelease(scenario.retry(), {
+      run: scenario.run,
+    });
+    expect(outcome.skipped).toBe(true);
+    expect(outcome.actions).toContain('metadata:verified');
+  });
+
+  test('rejects a metadata successor that changes package.json beyond the version', async () => {
+    const scenario = await createScenario({channel: 'stable'});
+    await publishOrRecoverRelease(scenario.request, {run: scenario.run});
+    const packagePath = join(scenario.work, 'package.json');
+    const packageRecord = JSON.parse(
+      await readFile(packagePath, 'utf8'),
+    ) as Record<string, unknown>;
+    await writeFile(
+      packagePath,
+      `${JSON.stringify(
+        {...packageRecord, bin: {[NPM_PACKAGE_NAME]: 'src/cli.ts'}},
+        undefined,
+        2,
+      )}\n`,
+      'utf8',
+    );
+    scenario.git(['add', '--all']);
+    scenario.git([
+      'commit',
+      '--quiet',
+      '--message',
+      'fix: repair the bin path',
+    ]);
+    scenario.git([
+      'push',
+      '--quiet',
+      'origin',
+      `HEAD:refs/heads/${scenario.branch}`,
+    ]);
+
+    await expectRejection(
+      () => publishOrRecoverRelease(scenario.retry(), {run: scenario.run}),
+      'not release metadata',
+    );
+  });
+
+  test('rejects a metadata successor whose changelog omits the release notes', async () => {
+    const scenario = await createScenario({channel: 'stable'});
+    await publishOrRecoverRelease(scenario.request, {run: scenario.run});
+    await writeFile(
+      join(scenario.work, 'CHANGELOG.md'),
+      '# Changelog\n\nunrelated history\n',
+      'utf8',
+    );
+    scenario.git(['add', '--all']);
+    scenario.git([
+      'commit',
+      '--quiet',
+      '--message',
+      'docs: rewrite the changelog',
+    ]);
+    scenario.git([
+      'push',
+      '--quiet',
+      'origin',
+      `HEAD:refs/heads/${scenario.branch}`,
+    ]);
+
+    await expectRejection(
+      () => publishOrRecoverRelease(scenario.retry(), {run: scenario.run}),
+      'not release metadata',
+    );
+  });
+
+  test('verifies an existing channel note with the expected channel', async () => {
+    const scenario = await createScenario({channel: 'stable'});
+    pushChannelNote(scenario, '{"channels":["latest"]}');
+
+    const outcome = await publishOrRecoverRelease(scenario.request, {
+      run: scenario.run,
+    });
+    expect(outcome.actions).toContain(`note:verified v${scenario.version}`);
+    expect(
+      scenario.git(['ls-remote', 'origin', channelNoteRef(scenario)]),
+    ).toContain(channelNoteRef(scenario));
+  });
+
+  test('rejects an existing channel note for a different channel', async () => {
+    const scenario = await createScenario({channel: 'stable'});
+    pushChannelNote(scenario, '{"channels":["dev"]}');
+
+    await expectRejection(
+      () => publishOrRecoverRelease(scenario.request, {run: scenario.run}),
+      'expected latest',
+    );
+  });
+
+  test('rejects an existing channel note that is not valid JSON', async () => {
+    const scenario = await createScenario({channel: 'stable'});
+    pushChannelNote(scenario, 'not-json');
+
+    await expectRejection(
+      () => publishOrRecoverRelease(scenario.request, {run: scenario.run}),
+      'not valid JSON',
+    );
+  });
+
+  test('records the channel note when the existing notes ref lacks this tag', async () => {
+    const scenario = await createScenario({channel: 'dev'});
+    const otherCommit = scenario.git(['rev-parse', 'HEAD~1']).trim();
+    pushChannelNote(scenario, '{"channels":["dev"]}', otherCommit);
+
+    const outcome = await publishOrRecoverRelease(scenario.request, {
+      run: scenario.run,
+    });
+    expect(outcome.actions).toContain(`note:recorded v${scenario.version}`);
+    expect(
+      scenario
+        .git([
+          'notes',
+          '--ref',
+          `semantic-release-v${scenario.version}`,
+          'show',
+          scenario.sourceSha,
+        ])
+        .trim(),
+    ).toBe('{"channels":["dev"]}');
+  });
+
+  test('verifies digest-less existing assets by downloading their bytes', async () => {
+    const scenario = await createScenario({channel: 'stable'});
+    scenario.failure.failNext(isNpmPublish);
+    await expectRejection(
+      () => publishOrRecoverRelease(scenario.request, {run: scenario.run}),
+      'npm publish',
+    );
+    await mutateGhState(scenario, (state) => {
+      const release = releaseForScenario(state, scenario);
+      for (const asset of release.assets) {
+        delete asset.digest;
+      }
+    });
+
+    const outcome = await publishOrRecoverRelease(scenario.retry(), {
+      run: scenario.run,
+    });
+    expect(outcome.skipped).toBe(false);
+    const gh = await scenario.gh();
+    expect(countCalls(gh.calls, 'gh', 'release', 'download')).toBe(
+      expectedReleaseArtifactNames(scenario.version).length + 1,
+    );
+    const npm = await scenario.npm();
+    expect(countCalls(npm.calls, 'npm', 'publish')).toBe(1);
+  });
+
+  test('rejects a digest-less existing asset whose bytes differ', async () => {
+    const scenario = await createScenario({channel: 'stable'});
+    scenario.failure.failNext(isNpmPublish);
+    await expectRejection(
+      () => publishOrRecoverRelease(scenario.request, {run: scenario.run}),
+      'npm publish',
+    );
+    await mutateGhState(scenario, (state) => {
+      const release = releaseForScenario(state, scenario);
+      const targetName = `${NPM_PACKAGE_NAME}-${scenario.version}.tgz`;
+      const targetAsset = release.assets.find(
+        (asset) => asset.name === targetName,
+      );
+      if (targetAsset === undefined) {
+        throw new Error('fixture tarball asset is missing');
+      }
+      for (const asset of release.assets) {
+        delete asset.digest;
+      }
+      const original = Buffer.from(targetAsset.content ?? '', 'base64');
+      const modified = Buffer.from(original);
+      modified[0] = modified[0] ^ 0x01;
+      targetAsset.content = modified.toString('base64');
+    });
+
+    await expectRejection(
+      () => publishOrRecoverRelease(scenario.retry(), {run: scenario.run}),
+      'downloaded bytes hash to',
+    );
+    const npm = await scenario.npm();
+    expect(countCalls(npm.calls, 'npm', 'publish')).toBe(0);
+  });
+
+  test('removes a zero-byte starter placeholder and uploads again', async () => {
+    const scenario = await createScenario({channel: 'stable'});
+    scenario.failure.failNext(isNpmPublish);
+    await expectRejection(
+      () => publishOrRecoverRelease(scenario.request, {run: scenario.run}),
+      'npm publish',
+    );
+    const targetName = `${NPM_PACKAGE_NAME}-${scenario.version}.tgz`;
+    await mutateGhState(scenario, (state) => {
+      const release = releaseForScenario(state, scenario);
+      release.assets = release.assets.map((asset) =>
+        asset.name === targetName
+          ? {id: asset.id, name: asset.name, size: 0, state: 'starter'}
+          : asset,
+      );
+    });
+
+    const outcome = await publishOrRecoverRelease(scenario.retry(), {
+      run: scenario.run,
+    });
+    expect(outcome.actions).toContain(
+      `release:placeholder-removed ${targetName}`,
+    );
+    expect(outcome.actions).toContain('release:assets 1 uploaded');
+    const gh = await scenario.gh();
+    expect(
+      gh.calls.some(
+        (call) =>
+          call[0] === 'gh' && call[1] === 'api' && call.includes('DELETE'),
+      ),
+    ).toBe(true);
+    const release = gh.releases[`v${scenario.version}`];
+    const repaired = release?.assets.find((asset) => asset.name === targetName);
+    expect(repaired?.size ?? 0).toBeGreaterThan(0);
+    expect(repaired?.digest).toBeDefined();
+    const npm = await scenario.npm();
+    expect(countCalls(npm.calls, 'npm', 'publish')).toBe(1);
+  });
+
+  test('never removes a non-empty starter asset', async () => {
+    const scenario = await createScenario({channel: 'stable'});
+    scenario.failure.failNext(isNpmPublish);
+    await expectRejection(
+      () => publishOrRecoverRelease(scenario.request, {run: scenario.run}),
+      'npm publish',
+    );
+    const targetName = `${NPM_PACKAGE_NAME}-${scenario.version}.tgz`;
+    await mutateGhState(scenario, (state) => {
+      const release = releaseForScenario(state, scenario);
+      for (const asset of release.assets) {
+        if (asset.name === targetName) {
+          asset.state = 'starter';
+          delete asset.digest;
+        }
+      }
+    });
+
+    await expectRejection(
+      () => publishOrRecoverRelease(scenario.retry(), {run: scenario.run}),
+      'non-empty starter state',
+    );
+    const gh = await scenario.gh();
+    expect(
+      gh.calls.some(
+        (call) =>
+          call[0] === 'gh' && call[1] === 'api' && call.includes('DELETE'),
+      ),
+    ).toBe(false);
+    const npm = await scenario.npm();
+    expect(countCalls(npm.calls, 'npm', 'publish')).toBe(0);
+  });
 });
 
 describe('release workflow trigger', () => {
@@ -1023,6 +1644,30 @@ describe('release publication helpers', () => {
       verb: 'verify',
     });
     expect(() => parsePublishArguments(['--nope'])).toThrow(/unknown argument/);
+  });
+
+  test('compareSemver orders release and prerelease versions', () => {
+    expect(compareSemver('1.0.0', '1.0.0')).toBe(0);
+    expect(compareSemver('1.0.0', '1.0.1')).toBe(-1);
+    expect(compareSemver('1.10.0', '1.2.0')).toBe(1);
+    expect(compareSemver('2.0.0', '1.9.9')).toBe(1);
+    expect(compareSemver('1.0.0-dev.2', '1.0.0-dev.10')).toBe(-1);
+    expect(compareSemver('1.0.0-dev.2', '1.0.0')).toBe(-1);
+    expect(compareSemver('1.0.0-alpha', '1.0.0-alpha.1')).toBe(-1);
+    expect(() => compareSemver('not-semver', '1.0.0')).toThrow(/semver/);
+  });
+
+  test('expectedReleaseArtifactNames returns the canonical artifact set', () => {
+    const names = expectedReleaseArtifactNames('1.2.3');
+    expect(names).toHaveLength(NATIVE_TARGETS.length + 4);
+    expect(new Set(names).size).toBe(names.length);
+    expect(names).toContain(`${NPM_PACKAGE_NAME}-1.2.3.tgz`);
+    for (const target of NATIVE_TARGETS) {
+      expect(names).toContain(target.archiveName);
+    }
+    expect(names).toContain(COMPAT_ALIAS_FILE_NAME);
+    expect(names).toContain(RELEASE_NOTES_FILE_NAME);
+    expect(names).toContain(CHECKSUMS_FILE_NAME);
   });
 
   test('formatPublishSummary reports the outcome and the steps', () => {

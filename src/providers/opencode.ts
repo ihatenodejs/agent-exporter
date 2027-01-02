@@ -153,6 +153,30 @@ const getTableColumns = (
   return new Set(rows.map((row) => row.name));
 };
 
+const SESSION_MESSAGE_V2_REQUIRED_COLUMNS = [
+  'id',
+  'session_id',
+  'type',
+  'time_created',
+  'data',
+] as const;
+
+const MESSAGE_V1_REQUIRED_COLUMNS = [
+  'id',
+  'session_id',
+  'time_created',
+  'data',
+] as const;
+
+const hasRequiredColumns = (
+  database: Database,
+  tableName: string,
+  requiredColumns: readonly string[],
+): boolean => {
+  const columns = getTableColumns(database, tableName);
+  return requiredColumns.every((column) => columns.has(column));
+};
+
 const loadLegacyMetadata = async (
   storageRoot: string,
 ): Promise<LegacyMetadataIndex> => {
@@ -239,21 +263,31 @@ export class OpenCodeAdapter implements MessagesProviderAdapter {
   dataType = 'messages' as const;
   private readonly sourcePath?: string;
   private readonly homeDir: string;
+  private readonly env: NodeJS.ProcessEnv;
 
-  constructor(sourcePath?: string, homeDir: string = homedir()) {
+  constructor(
+    sourcePath?: string,
+    homeDir: string = homedir(),
+    env: NodeJS.ProcessEnv = process.env,
+  ) {
     this.sourcePath = sourcePath;
     this.homeDir = homeDir;
+    this.env = env;
   }
 
   async fetchMessages(): Promise<UnifiedMessage[]> {
     const projectResolver = createProjectResolver({homeDir: this.homeDir});
-    const defaultDbPath = join(
-      this.homeDir,
-      '.local/share/opencode/opencode.db',
-    );
+    const configuredDataHome = this.env.XDG_DATA_HOME?.trim();
+    const dataHome =
+      configuredDataHome && configuredDataHome.length > 0
+        ? configuredDataHome
+        : join(this.homeDir, '.local', 'share');
+    const defaultDbPath = join(dataHome, 'opencode', 'opencode.db');
     const defaultMessagesPath = join(
-      this.homeDir,
-      '.local/share/opencode/storage/message',
+      dataHome,
+      'opencode',
+      'storage',
+      'message',
     );
 
     if (this.sourcePath !== undefined) {
@@ -296,139 +330,183 @@ export class OpenCodeAdapter implements MessagesProviderAdapter {
     let db: Database | undefined;
 
     try {
-      db = new Database(dbPath, {readonly: true});
-      const tableCheck = db.prepare(
+      const database = new Database(dbPath, {readonly: true});
+      db = database;
+      const tableCheck = database.prepare(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
       );
-      const hasMessageTable = Boolean(tableCheck.get('message'));
-      const hasSessionMessageTable = Boolean(tableCheck.get('session_message'));
-      if (!hasMessageTable && !hasSessionMessageTable) {
+      const hasV2Schema = hasRequiredColumns(
+        database,
+        'session_message',
+        SESSION_MESSAGE_V2_REQUIRED_COLUMNS,
+      );
+      const hasV1Schema = hasRequiredColumns(
+        database,
+        'message',
+        MESSAGE_V1_REQUIRED_COLUMNS,
+      );
+      if (!hasV2Schema && !hasV1Schema) {
         return {supported: false, messages: unifiedMessages};
       }
 
-      const useV1MessageTable = hasMessageTable;
-      const sourceTable = useV1MessageTable ? 'message' : 'session_message';
-      const sessionTable = useV1MessageTable ? 'session' : 'session_v2';
-      const selectColumns = [
-        'm.id',
-        'm.session_id',
-        'm.time_created',
-        'm.data',
-      ];
-      const joins: string[] = [];
+      const buildQuery = (
+        sourceTable: string,
+        sessionTable: string,
+        whereClauses: readonly string[],
+      ): string => {
+        const selectColumns = [
+          'm.id',
+          'm.session_id',
+          'm.time_created',
+          'm.data',
+        ];
+        const joins: string[] = [];
 
-      if (tableCheck.get(sessionTable)) {
-        const sessionColumns = getTableColumns(db, sessionTable);
-        if (sessionColumns.has('id')) {
-          joins.push(`LEFT JOIN ${sessionTable} s ON m.session_id = s.id`);
-          if (sessionColumns.has('directory')) {
-            selectColumns.push('s.directory AS session_directory');
-          }
-          if (sessionColumns.has('project_id')) {
-            selectColumns.push('s.project_id AS session_project_id');
-            if (tableCheck.get('project')) {
-              const projectColumns = getTableColumns(db, 'project');
-              if (projectColumns.has('id')) {
-                if (projectColumns.has('worktree')) {
-                  selectColumns.push('p.worktree AS project_worktree');
+        if (tableCheck.get(sessionTable)) {
+          const sessionColumns = getTableColumns(database, sessionTable);
+          if (sessionColumns.has('id')) {
+            joins.push(`LEFT JOIN ${sessionTable} s ON m.session_id = s.id`);
+            if (sessionColumns.has('directory')) {
+              selectColumns.push('s.directory AS session_directory');
+            }
+            if (sessionColumns.has('project_id')) {
+              selectColumns.push('s.project_id AS session_project_id');
+              if (tableCheck.get('project')) {
+                const projectColumns = getTableColumns(database, 'project');
+                if (projectColumns.has('id')) {
+                  if (projectColumns.has('worktree')) {
+                    selectColumns.push('p.worktree AS project_worktree');
+                  }
+                  if (projectColumns.has('vcs')) {
+                    selectColumns.push('p.vcs AS project_vcs');
+                  }
+                  joins.push('LEFT JOIN project p ON s.project_id = p.id');
                 }
-                if (projectColumns.has('vcs')) {
-                  selectColumns.push('p.vcs AS project_vcs');
-                }
-                joins.push('LEFT JOIN project p ON s.project_id = p.id');
               }
             }
           }
         }
+
+        const queryParts = [
+          `SELECT ${selectColumns.join(', ')}`,
+          `FROM ${sourceTable} m`,
+          ...joins,
+        ];
+        if (whereClauses.length > 0) {
+          queryParts.push(`WHERE ${whereClauses.join(' AND ')}`);
+        }
+        return queryParts.join(' ');
+      };
+
+      const seenMessageIds = new Set<string>();
+      const appendMessages = (
+        rows: readonly OpenCodeDbMessageRow[],
+        requireAssistantRole: boolean,
+      ): void => {
+        for (const row of rows) {
+          let rawData: unknown;
+          try {
+            rawData = JSON.parse(row.data);
+          } catch (error) {
+            console.warn(`Failed to parse OpenCode message ${row.id}:`, error);
+            continue;
+          }
+
+          const parsed = OpenCodeDbMessageDataSchema.safeParse(rawData);
+          if (!parsed.success) {
+            continue;
+          }
+
+          const data = parsed.data;
+          if (requireAssistantRole && data.role !== 'assistant') {
+            continue;
+          }
+
+          const tokens = data.tokens;
+          if (!tokens) {
+            continue;
+          }
+
+          if (seenMessageIds.has(row.id)) {
+            continue;
+          }
+          seenMessageIds.add(row.id);
+
+          const inputTokens = tokens.input;
+          const outputTokens = tokens.output;
+          const reasoningTokens = tokens.reasoning ?? 0;
+          const cacheCreationTokens = tokens.cache?.write ?? 0;
+          const cacheReadTokens = tokens.cache?.read ?? 0;
+
+          const provider =
+            data.model?.providerID ?? data.providerID ?? 'opencode';
+          const model = data.model?.id ?? data.modelID ?? 'unknown';
+          const providedCost = data.cost;
+          const cost =
+            providedCost !== undefined && providedCost !== 0
+              ? providedCost
+              : calculateCost(
+                  model,
+                  inputTokens,
+                  outputTokens,
+                  cacheCreationTokens,
+                  cacheReadTokens,
+                  provider,
+                );
+
+          const timestamp =
+            data.time?.completed ?? data.time?.created ?? row.time_created;
+          const date = dayjs(timestamp).format('YYYY-MM-DD');
+          const project = projectResolver.resolve(
+            pickProjectPath({
+              worktree: row.project_worktree,
+              directory: row.session_directory,
+              projectId: row.session_project_id,
+              vcs: row.project_vcs,
+              homeDir: this.homeDir,
+            }),
+          );
+
+          unifiedMessages.push({
+            id: row.id,
+            sessionId: row.session_id,
+            harness: this.name,
+            ...(project ? {project} : {}),
+            provider,
+            model,
+            inputTokens,
+            outputTokens,
+            reasoningTokens,
+            cacheCreationTokens,
+            cacheReadTokens,
+            cost,
+            timestamp,
+            date,
+          });
+        }
+      };
+
+      if (hasV2Schema) {
+        const rows = database
+          .prepare(
+            buildQuery('session_message', 'session_v2', [
+              "m.type = 'assistant'",
+            ]),
+          )
+          .all() as OpenCodeDbMessageRow[];
+        appendMessages(rows, false);
       }
 
-      const queryParts = [
-        `SELECT ${selectColumns.join(', ')}`,
-        `FROM ${sourceTable} m`,
-        ...joins,
-      ];
-      if (!useV1MessageTable) {
-        queryParts.push("WHERE m.type = 'assistant'");
-      }
-      const rows = db
-        .prepare(queryParts.join(' '))
-        .all() as OpenCodeDbMessageRow[];
-
-      for (const row of rows) {
-        let rawData: unknown;
-        try {
-          rawData = JSON.parse(row.data);
-        } catch (error) {
-          console.warn(`Failed to parse OpenCode message ${row.id}:`, error);
-          continue;
-        }
-
-        const parsed = OpenCodeDbMessageDataSchema.safeParse(rawData);
-        if (!parsed.success) {
-          continue;
-        }
-
-        const data = parsed.data;
-        if (useV1MessageTable && data.role !== 'assistant') {
-          continue;
-        }
-
-        const tokens = data.tokens;
-        if (!tokens) {
-          continue;
-        }
-
-        const inputTokens = tokens.input;
-        const outputTokens = tokens.output;
-        const reasoningTokens = tokens.reasoning ?? 0;
-        const cacheCreationTokens = tokens.cache?.write ?? 0;
-        const cacheReadTokens = tokens.cache?.read ?? 0;
-
-        const provider =
-          data.model?.providerID ?? data.providerID ?? 'opencode';
-        const model = data.model?.id ?? data.modelID ?? 'unknown';
-        const providedCost = data.cost;
-        const cost =
-          providedCost !== undefined && providedCost !== 0
-            ? providedCost
-            : calculateCost(
-                model,
-                inputTokens,
-                outputTokens,
-                cacheCreationTokens,
-                cacheReadTokens,
-                provider,
-              );
-
-        const timestamp =
-          data.time?.completed ?? data.time?.created ?? row.time_created;
-        const date = dayjs(timestamp).format('YYYY-MM-DD');
-        const project = projectResolver.resolve(
-          pickProjectPath({
-            worktree: row.project_worktree,
-            directory: row.session_directory,
-            projectId: row.session_project_id,
-            vcs: row.project_vcs,
-            homeDir: this.homeDir,
-          }),
-        );
-
-        unifiedMessages.push({
-          id: row.id,
-          sessionId: row.session_id,
-          harness: this.name,
-          ...(project ? {project} : {}),
-          provider,
-          model,
-          inputTokens,
-          outputTokens,
-          reasoningTokens,
-          cacheCreationTokens,
-          cacheReadTokens,
-          cost,
-          timestamp,
-          date,
-        });
+      if (hasV1Schema) {
+        const whereClauses = hasV2Schema
+          ? [
+              'NOT EXISTS (SELECT 1 FROM session_message v2 WHERE v2.session_id = m.session_id)',
+            ]
+          : [];
+        const rows = database
+          .prepare(buildQuery('message', 'session', whereClauses))
+          .all() as OpenCodeDbMessageRow[];
+        appendMessages(rows, true);
       }
     } catch (error: unknown) {
       throw normalizeAndLogError(`to read OpenCode database ${dbPath}`, error);

@@ -37,20 +37,54 @@ const createZeroCostCatalogSession = (root: string): void => {
   );
 };
 
-const createProjectSession = (
+const createSessionWithCwd = (
   root: string,
   sessionDirectory: string,
-  cwd: string,
+  sessionId: string,
+  messageId: string,
+  cwd: unknown,
 ): void => {
   const directory = join(root, sessionDirectory);
   mkdirSync(directory, {recursive: true});
   writeFileSync(
     join(directory, '2026-12-03_omp-project.jsonl'),
     [
-      JSON.stringify({type: 'session', id: 'omp-project-session-1', cwd}),
-      '{"type":"message","id":"omp-project-message-1","timestamp":"2026-12-03T10:00:00.000Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","timestamp":1796292000000,"usage":{"input":10,"output":20,"cacheWrite":0,"cacheRead":0,"totalTokens":30,"cost":{"total":1.5}}}}',
+      JSON.stringify({type: 'session', id: sessionId, cwd}),
+      JSON.stringify({
+        type: 'message',
+        id: messageId,
+        timestamp: '2026-12-03T10:00:00.000Z',
+        message: {
+          role: 'assistant',
+          provider: 'anthropic',
+          model: 'claude-sonnet-4-5',
+          timestamp: 1_796_292_000_000,
+          usage: {
+            input: 10,
+            output: 20,
+            cacheWrite: 0,
+            cacheRead: 0,
+            totalTokens: 30,
+            cost: {total: 1.5},
+          },
+        },
+      }),
     ].join('\n'),
     'utf8',
+  );
+};
+
+const createProjectSession = (
+  root: string,
+  sessionDirectory: string,
+  cwd: string,
+): void => {
+  createSessionWithCwd(
+    root,
+    sessionDirectory,
+    'omp-project-session-1',
+    'omp-project-message-1',
+    cwd,
   );
 };
 
@@ -108,6 +142,58 @@ describe('OhMyPiAdapter', () => {
 
       expect(messages).toHaveLength(1);
       expect(messages[0]).not.toHaveProperty('project');
+    } finally {
+      rmSync(tempRoot, {recursive: true, force: true});
+    }
+  });
+
+  it('keeps messages without project when header cwd is null, empty, or numeric', async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), 'oh-my-pi-sessions-'));
+    try {
+      const variants = [
+        {
+          directory: '-cwd-null',
+          sessionId: 'omp-cwd-null',
+          messageId: 'omp-cwd-null-message',
+          cwd: null,
+        },
+        {
+          directory: '-cwd-empty',
+          sessionId: 'omp-cwd-empty',
+          messageId: 'omp-cwd-empty-message',
+          cwd: '',
+        },
+        {
+          directory: '-cwd-numeric',
+          sessionId: 'omp-cwd-numeric',
+          messageId: 'omp-cwd-numeric-message',
+          cwd: 42,
+        },
+      ];
+      for (const variant of variants) {
+        createSessionWithCwd(
+          tempRoot,
+          variant.directory,
+          variant.sessionId,
+          variant.messageId,
+          variant.cwd,
+        );
+      }
+
+      const messages = await new OhMyPiAdapter(tempRoot).fetchMessages();
+
+      expect(messages).toHaveLength(3);
+      expect(
+        messages.map((message) => `${message.sessionId}:${message.id}`).sort(),
+      ).toEqual([
+        'omp-cwd-empty:omp-cwd-empty-message',
+        'omp-cwd-null:omp-cwd-null-message',
+        'omp-cwd-numeric:omp-cwd-numeric-message',
+      ]);
+      for (const message of messages) {
+        expect(message).not.toHaveProperty('project');
+        expect(message.harness).toBe('oh-my-pi');
+      }
     } finally {
       rmSync(tempRoot, {recursive: true, force: true});
     }

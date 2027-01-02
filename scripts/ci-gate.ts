@@ -20,7 +20,9 @@ export const GATE_JOB_IDS = [
   'quality',
   'tests',
   'native_build',
-  'package_smoke',
+  'package_smoke_linux',
+  'package_smoke_macos',
+  'package_smoke_windows',
 ] as const;
 
 export type GateJobId = (typeof GATE_JOB_IDS)[number];
@@ -43,7 +45,9 @@ const JOB_ENV_KEYS: Readonly<Record<GateJobId, string>> = {
   quality: 'GATE_QUALITY_RESULT',
   tests: 'GATE_TESTS_RESULT',
   native_build: 'GATE_NATIVE_BUILD_RESULT',
-  package_smoke: 'GATE_PACKAGE_SMOKE_RESULT',
+  package_smoke_linux: 'GATE_PACKAGE_SMOKE_LINUX_RESULT',
+  package_smoke_macos: 'GATE_PACKAGE_SMOKE_MACOS_RESULT',
+  package_smoke_windows: 'GATE_PACKAGE_SMOKE_WINDOWS_RESULT',
 };
 
 export interface GateJobState {
@@ -218,7 +222,8 @@ const TITLE_EXCEPTION_PREFIXES: readonly string[] = [
 const CONVENTIONAL_TITLE_PATTERN =
   /^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9._/-]+\))?!?: .+$/;
 
-const RELEASE_TAG_TITLE_PATTERN = /^v\d+\.\d+\.\d+/;
+const RELEASE_TAG_TITLE_PATTERN =
+  /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 
 export interface TitleValidation {
   readonly valid: boolean;
@@ -385,13 +390,15 @@ Options:
   --help, -h      Print this help
 
 Environment for the gate command:
-  GATE_CHANGES_RESULT        Result of the changed-files detector job
-  GATE_CHANGES_DOCS_ONLY     "true" when the detector confirmed docs-only
-  GATE_QUALITY_RESULT        Result of the quality job
-  GATE_TESTS_RESULT          Result of the tests job
-  GATE_NATIVE_BUILD_RESULT   Result of the native build job
-  GATE_PACKAGE_SMOKE_RESULT  Result of the package smoke job
-  GITHUB_STEP_SUMMARY        Appended with the Markdown gate table when set
+  GATE_CHANGES_RESULT                Result of the changed-files detector job
+  GATE_CHANGES_DOCS_ONLY             "true" when the detector confirmed docs-only
+  GATE_QUALITY_RESULT                Result of the quality job
+  GATE_TESTS_RESULT                  Result of the tests job
+  GATE_NATIVE_BUILD_RESULT           Result of the native build job
+  GATE_PACKAGE_SMOKE_LINUX_RESULT    Result of the Linux package smoke job
+  GATE_PACKAGE_SMOKE_MACOS_RESULT    Result of the macOS package smoke job
+  GATE_PACKAGE_SMOKE_WINDOWS_RESULT  Result of the Windows package smoke job
+  GITHUB_STEP_SUMMARY                Appended with the Markdown gate table when set
 
 Exit codes:
   0  the gate passed, or the requested command succeeded

@@ -113,12 +113,25 @@ const resolveGitRepoRoot = (directory: string): string | undefined => {
   }
 
   const commonGitDir = normalizeAbsolutePath(resolve(gitDir, commonDirRaw));
-  if (basename(commonGitDir) !== '.git') {
-    return directory;
-  }
+  const sharedRoot =
+    basename(commonGitDir) === '.git'
+      ? normalizeAbsolutePath(dirname(commonGitDir))
+      : commonGitDir;
+  return tryRealpath(sharedRoot) ?? sharedRoot;
+};
 
-  const mainRoot = normalizeAbsolutePath(dirname(commonGitDir));
-  return tryRealpath(mainRoot) ?? mainRoot;
+const findExistingAncestor = (targetPath: string): string | undefined => {
+  let currentPath = targetPath;
+  for (;;) {
+    if (getStats(currentPath)) {
+      return currentPath;
+    }
+    const parentPath = dirname(currentPath);
+    if (parentPath === currentPath) {
+      return undefined;
+    }
+    currentPath = parentPath;
+  }
 };
 
 export const createProjectResolver = (
@@ -131,18 +144,10 @@ export const createProjectResolver = (
     : normalizedHomeDir;
   const cache = new Map<string, string>();
 
-  const resolveProjectPath = (normalizedPath: string): string => {
-    const stats = getStats(normalizedPath);
-    if (!stats) {
-      return normalizedPath;
-    }
-
-    const canonicalPath = resolveSymlinks
-      ? (tryRealpath(normalizedPath) ?? normalizedPath)
-      : normalizedPath;
-    const startDir = stats.isFile() ? dirname(canonicalPath) : canonicalPath;
-    const stopAtHome = isStrictAncestor(homeDir, startDir);
-
+  const findRepoRoot = (
+    startDir: string,
+    stopAtHome: boolean,
+  ): string | undefined => {
     let currentDir = startDir;
     while (!stopAtHome || currentDir !== homeDir) {
       const repoRoot = resolveGitRepoRoot(currentDir);
@@ -155,8 +160,40 @@ export const createProjectResolver = (
       }
       currentDir = parentDir;
     }
+    return undefined;
+  };
 
-    return canonicalPath;
+  const resolveProjectPath = (normalizedPath: string): string => {
+    const stats = getStats(normalizedPath);
+    let canonicalPath: string;
+    let startDir: string;
+
+    if (stats) {
+      canonicalPath = resolveSymlinks
+        ? (tryRealpath(normalizedPath) ?? normalizedPath)
+        : normalizedPath;
+      startDir = stats.isFile() ? dirname(canonicalPath) : canonicalPath;
+    } else {
+      const existingAncestor = findExistingAncestor(normalizedPath);
+      if (!existingAncestor) {
+        return normalizedPath;
+      }
+      const ancestorStats = getStats(existingAncestor);
+      const canonicalAncestor = resolveSymlinks
+        ? (tryRealpath(existingAncestor) ?? existingAncestor)
+        : existingAncestor;
+      startDir = ancestorStats?.isFile()
+        ? dirname(canonicalAncestor)
+        : canonicalAncestor;
+      canonicalPath = normalizedPath;
+    }
+
+    const stopAtHome =
+      isStrictAncestor(homeDir, startDir) ||
+      (!stats && isStrictAncestor(homeDir, normalizedPath));
+    const repoRoot = findRepoRoot(startDir, stopAtHome);
+
+    return repoRoot ?? canonicalPath;
   };
 
   return {
@@ -247,14 +284,30 @@ export const formatProjectLabels = (
   return labels;
 };
 
+const isWindowsPlatform = process.platform === 'win32';
+
 const normalizeComparablePath = (value: string): string => {
   const trimmed = value.trim();
   if (!trimmed) {
     return '';
   }
   const absolute = isAbsolute(trimmed) ? resolve(trimmed) : trimmed;
-  const forwardSlashes = absolute.replaceAll('\\', '/');
-  return stripTrailingSlashes(forwardSlashes);
+  const comparable = isWindowsPlatform
+    ? absolute.replaceAll('\\', '/')
+    : absolute;
+  return stripTrailingSlashes(comparable);
+};
+
+const matchesNormalizedProject = (
+  projectPath: string,
+  filter: string,
+): boolean => {
+  const normalizedFilter = normalizeComparablePath(filter);
+  const normalizedProject = normalizeComparablePath(projectPath);
+  return (
+    normalizedProject === normalizedFilter ||
+    normalizedProject.endsWith(`/${normalizedFilter}`)
+  );
 };
 
 export const matchesProjectFilter = (
@@ -268,15 +321,47 @@ export const matchesProjectFilter = (
   if (!projectPath) {
     return false;
   }
-  if (trimmedFilter.includes('/') || trimmedFilter.includes('\\')) {
-    const normalizedFilter = normalizeComparablePath(trimmedFilter);
-    const normalizedProject = normalizeComparablePath(projectPath);
-    return (
-      normalizedProject === normalizedFilter ||
-      normalizedProject.endsWith(`/${normalizedFilter}`)
-    );
+  if (
+    isWindowsPlatform ||
+    trimmedFilter.includes('/') ||
+    trimmedFilter.includes('\\')
+  ) {
+    if (matchesNormalizedProject(projectPath, trimmedFilter)) {
+      return true;
+    }
+    if (!isWindowsPlatform && trimmedFilter.includes('\\')) {
+      return matchesNormalizedProject(
+        projectPath,
+        trimmedFilter.replaceAll('\\', '/'),
+      );
+    }
+    return false;
   }
   return (
     projectPath === trimmedFilter || basename(projectPath) === trimmedFilter
   );
+};
+
+export const resolveProjectFilterInput = (
+  filter: string | undefined | null,
+  cwd: string,
+): string | undefined => {
+  if (filter === undefined || filter === null) {
+    return undefined;
+  }
+  const trimmed = filter.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  const isRelativeSyntax =
+    trimmed === '.' ||
+    trimmed === '..' ||
+    trimmed.startsWith('./') ||
+    trimmed.startsWith('../') ||
+    (isWindowsPlatform &&
+      (trimmed.startsWith('.\\') || trimmed.startsWith('..\\')));
+  if (isRelativeSyntax) {
+    return stripTrailingSlashes(resolve(cwd, trimmed));
+  }
+  return trimmed;
 };

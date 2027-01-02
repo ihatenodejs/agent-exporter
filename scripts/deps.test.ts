@@ -242,12 +242,43 @@ describe('status summaries', () => {
 
 describe('update planning', () => {
   test('plans compatible updates and the audit', () => {
-    const plan = planUpdateCommands({mode: 'compatible', audit: true});
+    const plan = planUpdateCommands({
+      mode: 'compatible',
+      declaredNames: ['alpha'],
+      audit: true,
+    });
     expect(plan.commands).toEqual([
-      ['bun', 'update'],
+      ['bun', 'update', 'alpha'],
       ['bun', 'run', 'audit'],
     ]);
     expect(plan.skipped).toEqual([]);
+  });
+
+  test('returns no commands when only held packages are selected', () => {
+    const plan = planUpdateCommands({
+      mode: 'latest',
+      only: ['gamma'],
+      holds: {gamma: 'waiting on upstream'},
+      audit: true,
+    });
+    expect(plan.commands).toEqual([]);
+    expect(plan.skipped).toEqual([
+      {name: 'gamma', reason: 'waiting on upstream'},
+    ]);
+  });
+
+  test('returns no commands when every declared package is held', () => {
+    const plan = planUpdateCommands({
+      mode: 'compatible',
+      declaredNames: ['alpha', 'gamma'],
+      holds: {
+        alpha: 'waiting on upstream',
+        gamma: 'waiting on upstream',
+      },
+      audit: true,
+    });
+    expect(plan.commands).toEqual([]);
+    expect(plan.skipped.map((entry) => entry.name)).toEqual(['alpha', 'gamma']);
   });
 
   test('plans latest updates for selected packages', () => {
@@ -281,7 +312,10 @@ describe('update planning', () => {
       holds: {gamma: 'waiting on upstream'},
       audit: true,
     });
-    expect(plan.commands[0]).toEqual(['bun', 'update', '--latest', 'alpha']);
+    expect(plan.commands).toEqual([
+      ['bun', 'update', '--latest', 'alpha'],
+      ['bun', 'run', 'audit'],
+    ]);
     expect(plan.skipped).toEqual([
       {name: 'gamma', reason: 'waiting on upstream'},
     ]);
@@ -322,6 +356,43 @@ describe('update planning', () => {
     }
     for (const name of Object.keys(HELD_DEPENDENCIES)) {
       expect(ignored.has(name)).toBe(true);
+    }
+  });
+
+  test('uses the bun ecosystem with major updates left ungrouped', async () => {
+    const raw = await readFile(
+      join(repositoryRoot, '.github', 'dependabot.yml'),
+      'utf8',
+    );
+    const parsed = Bun.YAML.parse(raw) as {
+      updates?: {
+        'package-ecosystem'?: string;
+        groups?: Record<
+          string,
+          {'applies-to'?: string; 'update-types'?: unknown}
+        >;
+      }[];
+    };
+    const updates = parsed.updates ?? [];
+    const ecosystems = updates.map((update) => update['package-ecosystem']);
+    expect(ecosystems).not.toContain('npm');
+    const bun = updates.find((update) => update['package-ecosystem'] === 'bun');
+    const actions = updates.find(
+      (update) => update['package-ecosystem'] === 'github-actions',
+    );
+    expect(bun).toBeDefined();
+    expect(actions).toBeDefined();
+    const bunGroups = Object.values(bun?.groups ?? {});
+    expect(bunGroups.length).toBeGreaterThan(0);
+    for (const group of bunGroups) {
+      expect(group['applies-to']).toBe('version-updates');
+      expect(group['update-types']).toEqual(['minor', 'patch']);
+    }
+    const actionGroups = Object.values(actions?.groups ?? {});
+    expect(actionGroups.length).toBeGreaterThan(0);
+    for (const group of actionGroups) {
+      expect(group['applies-to']).toBe('version-updates');
+      expect(group['update-types']).toEqual(['minor', 'patch']);
     }
   });
 });
@@ -407,6 +478,33 @@ describe('cli behaviour', () => {
     expect(await readFile(join(directory, 'package.json'), 'utf8')).toBe(
       fixtureManifest,
     );
+  });
+
+  test('update reports no eligible packages when every target is held', async () => {
+    const heldManifest = `${JSON.stringify(
+      {
+        name: 'held-fixture',
+        version: '1.0.0',
+        dependencies: {typescript: '^5.0.0'},
+      },
+      null,
+      2,
+    )}\n`;
+    for (const extraArgs of [['--dry-run'], []]) {
+      const directory = await createTemporaryDirectory('agent-exporter-deps-');
+      await writeFile(join(directory, 'package.json'), heldManifest, 'utf8');
+      const result = runDeps(
+        ['update', '--root', directory, '--only', 'typescript', ...extraArgs],
+        directory,
+      );
+      expect(result.code).toBe(0);
+      expect(result.stdout).toContain('[deps] holding typescript:');
+      expect(result.stdout).toContain('[deps] no eligible packages to update');
+      expect(result.stdout).not.toContain('would run:');
+      expect(await readFile(join(directory, 'package.json'), 'utf8')).toBe(
+        heldManifest,
+      );
+    }
   });
 
   test('update rejects packages that are not declared', async () => {

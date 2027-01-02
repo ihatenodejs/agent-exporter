@@ -62,12 +62,13 @@ Release archives attach a self-contained executable for each supported target, b
 
 Each Unix archive contains the executable at its top level. The Windows archive contains `agent-exporter.exe`.
 
-Linux x64 also publishes `agent-exporter`, the historical asset name, whose bytes are identical to the executable inside `agent-exporter-linux-x64.tar.gz`. Download URLs documented for older releases keep working, and each release manifest records the alias explicitly.
+Linux x64 releases also publish `agent-exporter`, the historical asset name, whose bytes are identical to the executable inside `agent-exporter-linux-x64.tar.gz`. Download URLs documented for older releases keep working, and each release manifest records the alias explicitly.
 
-Install on macOS or Linux:
+Choose a `VERSION` whose release assets include the archive for your target; confirm the asset is listed on the release page before downloading. Replace `REPLACE_WITH_RELEASE_VERSION` below with that release version. Install on macOS or Linux:
 
 ```bash
-VERSION=1.0.4
+# Replace with a release version whose assets include the target archive.
+VERSION=REPLACE_WITH_RELEASE_VERSION
 OS=$(uname -s | tr '[:upper:]' '[:lower:]')
 ARCH=$(uname -m | sed 's/x86_64/x64/; s/aarch64/arm64/')
 curl -fsSLO "https://github.com/ihatenodejs/agent-exporter/releases/download/v$VERSION/agent-exporter-$OS-$ARCH.tar.gz"
@@ -78,20 +79,36 @@ mv agent-exporter ~/.local/bin/agent-exporter
 
 Ensure `~/.local/bin` is included in your `PATH` (or move the executable to `/usr/local/bin/agent-exporter` instead). On Windows, download `agent-exporter-windows-x64.zip`, extract `agent-exporter.exe`, and place it on your `PATH`.
 
-### Verifying a Download
+#### Legacy v1.0.4 asset
 
-Every release publishes `SHA256SUMS.txt` next to the archives. Verify the file before running it:
+`v1.0.4` did not publish the per-target archives listed above. That release published a bare Linux `agent-exporter` binary asset instead. To download the legacy asset from `v1.0.4`:
 
 ```bash
-sha256sum -c SHA256SUMS.txt # Linux
-shasum -a 256 -c SHA256SUMS.txt # macOS
+curl -fsSLO "https://github.com/ihatenodejs/agent-exporter/releases/download/v1.0.4/agent-exporter"
+chmod +x agent-exporter
 ```
+
+### Verifying a Download
+
+Every release publishes `SHA256SUMS.txt` next to the archives. Download the selected archive and `SHA256SUMS.txt` from the same release, then verify only that archive's entry. Checking the whole file fails when only one release asset was downloaded:
+
+```bash
+OS=$(uname -s | tr '[:upper:]' '[:lower:]')
+ARCH=$(uname -m | sed 's/x86_64/x64/; s/aarch64/arm64/')
+ASSET="agent-exporter-$OS-$ARCH.tar.gz"
+grep -F "  $ASSET" SHA256SUMS.txt | sha256sum -c - # Linux
+grep -F "  $ASSET" SHA256SUMS.txt | shasum -a 256 -c - # macOS
+```
+
+On Windows, compute the SHA-256 digest of the downloaded archive and compare it with the digest on the matching line in `SHA256SUMS.txt`:
 
 ```powershell
-Get-FileHash .\agent-exporter-windows-x64.zip -Algorithm SHA256
+$asset = 'agent-exporter-windows-x64.zip'
+(Get-FileHash ".\$asset" -Algorithm SHA256).Hash.ToLowerInvariant()
+(Select-String -Path .\SHA256SUMS.txt -SimpleMatch "  $asset").Line
 ```
 
-Compare the printed digest with the matching line in `SHA256SUMS.txt`. The checksum file covers the npm tarball, every native archive, the Linux x64 alias, and the release notes; `release-manifest.json` in the same release records each file with its byte length, SHA-256, and the source commit it was built from.
+`SHA256SUMS.txt` uses two spaces between the digest and the file name. The matching line's first field is the expected SHA-256 digest for that archive, and both digests must agree. The checksum file covers the npm tarball, every native archive, the Linux x64 alias, and the release notes; `release-manifest.json` in the same release records each file with its byte length, SHA-256, and the source commit it was built from.
 
 ## 3. Run
 

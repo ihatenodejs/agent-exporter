@@ -69,11 +69,11 @@ const SECRET_PATTERNS: readonly SecretPattern[] = [
   {
     rule: 'secret/credential-assignment',
     pattern:
-      /\b(?:api[_-]?key|apikey|access[_-]?token|secret|token|password|passwd|client[_-]?secret)\b\s*[:=]\s*['"][A-Za-z0-9_\-./+=]{16,}['"]/i,
+      /\b(?:api[_-]?key|apikey|access[_-]?token|secret|token|password|passwd|client[_-]?secret)\b['"]?\s*[:=]\s*['"][A-Za-z0-9_\-./+=]{16,}['"]/i,
   },
 ];
 
-const FENCE_PATTERN = /^\s*(?:```|~~~)/;
+const FENCE_OPENING_PATTERN = /^\s*(`{3,}|~{3,})/;
 const HEADING_PATTERN = /^(#{1,6})(?: (.*))?$/;
 const HEADING_SPACE_PATTERN = /^#{1,6}[^#\s]/;
 
@@ -151,20 +151,31 @@ export async function collectScannableFiles(
   return listFilesOnDisk(rootDir);
 }
 
-async function readTextFile(
+type TextFileRead =
+  {kind: 'missing'} | {kind: 'binary'} | {kind: 'text'; contents: string};
+
+async function readFileContents(
   rootDir: string,
   relativePath: string,
-): Promise<string | undefined> {
+): Promise<TextFileRead> {
   let contents: Buffer;
   try {
     contents = await readFile(join(rootDir, relativePath));
   } catch {
-    return undefined;
+    return {kind: 'missing'};
   }
   if (contents.includes(0)) {
-    return undefined;
+    return {kind: 'binary'};
   }
-  return contents.toString('utf8');
+  return {kind: 'text', contents: contents.toString('utf8')};
+}
+
+async function readTextFile(
+  rootDir: string,
+  relativePath: string,
+): Promise<string | undefined> {
+  const result = await readFileContents(rootDir, relativePath);
+  return result.kind === 'text' ? result.contents : undefined;
 }
 
 export function findConflictMarkers(
@@ -225,23 +236,57 @@ export function isMarkdownTarget(relativePath: string): boolean {
   );
 }
 
+interface FenceOpening {
+  char: string;
+  length: number;
+}
+
+function readFenceOpening(line: string): FenceOpening | undefined {
+  const match = FENCE_OPENING_PATTERN.exec(line);
+  if (match === null) {
+    return undefined;
+  }
+  const marker = match[1];
+  return {char: marker[0], length: marker.length};
+}
+
+function isFenceClosing(line: string, opening: FenceOpening): boolean {
+  const trimmedStart = line.replace(/^[ \t]*/, '');
+  let runLength = 0;
+  while (
+    runLength < trimmedStart.length &&
+    trimmedStart[runLength] === opening.char
+  ) {
+    runLength += 1;
+  }
+  if (runLength < opening.length) {
+    return false;
+  }
+  return /^[ \t]*$/.test(trimmedStart.slice(runLength));
+}
+
 export function findMarkdownIssues(
   relativePath: string,
   contents: string,
 ): Finding[] {
   const findings: Finding[] = [];
   const lines = contents.split('\n');
-  let insideFence = false;
+  let openFence: FenceOpening | undefined;
   let previousHeadingLevel = 0;
   let blankRun = 0;
 
   for (const [index, line] of lines.entries()) {
-    if (FENCE_PATTERN.test(line)) {
-      insideFence = !insideFence;
-      blankRun = 0;
+    if (openFence !== undefined) {
+      if (isFenceClosing(line, openFence)) {
+        openFence = undefined;
+        blankRun = 0;
+      }
       continue;
     }
-    if (insideFence) {
+    const opening = readFenceOpening(line);
+    if (opening !== undefined) {
+      openFence = opening;
+      blankRun = 0;
       continue;
     }
     if (line.trim() === '') {
@@ -394,20 +439,18 @@ export function validateWorkflowDocument(
         );
         continue;
       }
-      if (usesStep) {
+      if (typeof step.uses === 'string') {
         const reference = step.uses;
         const external =
-          typeof reference === 'string' &&
-          !reference.startsWith('./') &&
-          !reference.startsWith('docker://');
-        if (
-          external &&
-          typeof reference === 'string' &&
-          !reference.includes('@')
-        ) {
-          errors.push(
-            `${relativePath}: job "${jobId}" step ${index + 1} action reference is missing a version tag`,
-          );
+          !reference.startsWith('./') && !reference.startsWith('docker://');
+        if (external) {
+          const atIndex = reference.lastIndexOf('@');
+          const ref = atIndex === -1 ? '' : reference.slice(atIndex + 1).trim();
+          if (atIndex <= 0 || ref.length === 0) {
+            errors.push(
+              `${relativePath}: job "${jobId}" step ${index + 1} action reference is missing a version tag`,
+            );
+          }
         }
       }
     }
@@ -495,13 +538,13 @@ export function evaluateBunVersionParity(
   if (input.enginesBun === undefined) {
     errors.push('package.json engines.bun is missing');
   } else {
-    const floor = /(\d+\.\d+\.\d+)/.exec(input.enginesBun);
-    if (floor === null) {
+    const lowerBound = /^>=\s*(\d+\.\d+\.\d+)$/.exec(input.enginesBun.trim());
+    if (lowerBound === null) {
       errors.push(
-        `package.json engines.bun must declare a minimum version, found "${input.enginesBun}"`,
+        `package.json engines.bun must declare a lower bound (>=x.y.z), found "${input.enginesBun}"`,
       );
     } else {
-      const floorVersion = floor[1];
+      const floorVersion = lowerBound[1];
       if (compareVersions(pinned, floorVersion) < 0) {
         errors.push(
           `.bun-version "${pinned}" is below the engines.bun minimum "${floorVersion}"`,
@@ -614,43 +657,70 @@ async function scanTextFiles(
   return findings;
 }
 
+async function scanStructuredTextFiles(
+  rootDir: string,
+  files: readonly string[],
+  rule: string,
+  label: string,
+  scan: (relativePath: string, contents: string) => Finding[],
+): Promise<Finding[]> {
+  const findings: Finding[] = [];
+  for (const file of files) {
+    const raw = await readFileContents(rootDir, file);
+    if (raw.kind === 'missing') {
+      continue;
+    }
+    if (raw.kind === 'binary') {
+      findings.push({
+        path: file,
+        line: undefined,
+        rule,
+        message: `invalid ${label}: file contains NUL bytes`,
+      });
+      continue;
+    }
+    findings.push(...scan(file, raw.contents));
+  }
+  return findings;
+}
+
 const HYGIENE_CHECKS: readonly HygieneCheck[] = [
   {
     name: 'workflows',
     description: 'GitHub Actions workflow schema validation',
     run: async (rootDir, files) => {
-      const findings: Finding[] = [];
-      for (const file of files) {
-        if (!file.startsWith('.github/workflows/')) {
-          continue;
-        }
-        if (!file.endsWith('.yml') && !file.endsWith('.yaml')) {
-          continue;
-        }
-        const contents = await readTextFile(rootDir, file);
-        if (contents === undefined) {
-          continue;
-        }
-        const parsed = parseYamlText(contents);
-        if (!parsed.ok) {
-          findings.push({
-            path: file,
-            line: undefined,
-            rule: 'workflow/yaml',
-            message: `invalid YAML: ${parsed.error}`,
-          });
-          continue;
-        }
-        for (const message of validateWorkflowDocument(file, parsed.value)) {
-          findings.push({
-            path: file,
-            line: undefined,
-            rule: 'workflow/schema',
-            message,
-          });
-        }
-      }
-      return findings;
+      const targets = files.filter(
+        (file) =>
+          file.startsWith('.github/workflows/') &&
+          (file.endsWith('.yml') || file.endsWith('.yaml')),
+      );
+      return await scanStructuredTextFiles(
+        rootDir,
+        targets,
+        'workflow/yaml',
+        'YAML',
+        (file, contents) => {
+          const parsed = parseYamlText(contents);
+          if (!parsed.ok) {
+            return [
+              {
+                path: file,
+                line: undefined,
+                rule: 'workflow/yaml',
+                message: `invalid YAML: ${parsed.error}`,
+              },
+            ];
+          }
+          return validateWorkflowDocument(file, parsed.value).map(
+            (message) => ({
+              path: file,
+              line: undefined,
+              rule: 'workflow/schema',
+              message,
+            }),
+          );
+        },
+      );
     },
   },
   {
@@ -666,20 +736,26 @@ const HYGIENE_CHECKS: readonly HygieneCheck[] = [
     description: 'JSON parsing check',
     run: async (rootDir, files) => {
       const targets = files.filter((file) => file.endsWith('.json'));
-      return await scanTextFiles(rootDir, targets, (file, contents) => {
-        const parsed = parseJsonText(contents);
-        if (parsed.ok) {
-          return [];
-        }
-        return [
-          {
-            path: file,
-            line: undefined,
-            rule: 'syntax/json',
-            message: `invalid JSON: ${parsed.error}`,
-          },
-        ];
-      });
+      return await scanStructuredTextFiles(
+        rootDir,
+        targets,
+        'syntax/json',
+        'JSON',
+        (file, contents) => {
+          const parsed = parseJsonText(contents);
+          if (parsed.ok) {
+            return [];
+          }
+          return [
+            {
+              path: file,
+              line: undefined,
+              rule: 'syntax/json',
+              message: `invalid JSON: ${parsed.error}`,
+            },
+          ];
+        },
+      );
     },
   },
   {
@@ -689,20 +765,26 @@ const HYGIENE_CHECKS: readonly HygieneCheck[] = [
       const targets = files.filter(
         (file) => file.endsWith('.yml') || file.endsWith('.yaml'),
       );
-      return await scanTextFiles(rootDir, targets, (file, contents) => {
-        const parsed = parseYamlText(contents);
-        if (parsed.ok) {
-          return [];
-        }
-        return [
-          {
-            path: file,
-            line: undefined,
-            rule: 'syntax/yaml',
-            message: `invalid YAML: ${parsed.error}`,
-          },
-        ];
-      });
+      return await scanStructuredTextFiles(
+        rootDir,
+        targets,
+        'syntax/yaml',
+        'YAML',
+        (file, contents) => {
+          const parsed = parseYamlText(contents);
+          if (parsed.ok) {
+            return [];
+          }
+          return [
+            {
+              path: file,
+              line: undefined,
+              rule: 'syntax/yaml',
+              message: `invalid YAML: ${parsed.error}`,
+            },
+          ];
+        },
+      );
     },
   },
   {

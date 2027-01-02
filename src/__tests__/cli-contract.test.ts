@@ -67,6 +67,13 @@ const createSandbox = (): Sandbox => {
       LOCALAPPDATA: join(home, 'AppData', 'Local'),
       PI_CONFIG_DIR: join(home, '.omp'),
       CODEX_HOME: join(home, '.codex'),
+      PATH: '',
+      VIBE_HOME: '',
+      T3_USERDATA_DIR: '',
+      T3CODE_HOME: '',
+      ANTIGRAVITY_APP_DATA_DIR: '',
+      ANTIGRAVITY_DATA_DIR: '',
+      GEMINI_HOME: '',
       NO_COLOR: '1',
       FORCE_COLOR: '0',
     },
@@ -417,6 +424,27 @@ describe('CLI isolation and privacy', () => {
         beforeRealHome,
       );
       expect(readdirSync(sandbox.root)).toEqual(['home']);
+    });
+  });
+
+  it('clears real harness environment overrides inside the sandbox', async () => {
+    await withSandbox(async (sandbox) => {
+      const clearedVariables = [
+        'VIBE_HOME',
+        'T3_USERDATA_DIR',
+        'T3CODE_HOME',
+        'ANTIGRAVITY_APP_DATA_DIR',
+        'ANTIGRAVITY_DATA_DIR',
+        'GEMINI_HOME',
+      ];
+      for (const variable of clearedVariables) {
+        expect(sandbox.env[variable]).toBe('');
+      }
+      expect(sandbox.env.PATH).toBe('');
+
+      const result = await runCli(sandbox, 'harness', '--help');
+      expect(result.exitCode).toBe(0);
+      expectNoSensitiveOutput(result, sandbox);
     });
   });
 

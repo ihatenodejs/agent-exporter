@@ -3,9 +3,10 @@ name: Release
 # Gated publication from a release branch.
 #
 # A promotion into `release/main` or `release/dev` is the only thing that
-# produces a release, and it always runs the same five phases: plan and verify,
-# prepare the exact artifact set, smoke the tarball on every desktop platform,
-# smoke the native binaries on their own runners, and only then publish.
+# produces a release, and it always runs the same phases: plan and verify,
+# prepare the exact artifact set, attest provenance, smoke the tarball on every
+# desktop platform, smoke the native binaries on their own runners, and only
+# then publish.
 #
 # `Release gate` is the single fail-closed check between verification and
 # publication: a failed, cancelled, or unexpectedly skipped job makes the gate
@@ -14,18 +15,22 @@ name: Release
 # exercised end to end while every write stays disabled. Verification, packaging,
 # and smoke still run in that state; only the publish job is suppressed.
 #
-# Every artifact is produced once, uploaded as an immutable per-run bundle, and
-# then downloaded by byte-identical name everywhere else. The publish job never
+# Every artifact is produced once, uploaded as an immutable per-run bundle whose
+# name is computed in the producing job and passed downstream as a job output,
+# and then downloaded by that exact name everywhere else. The publish job never
 # rebuilds: it validates the manifest and `SHA256SUMS.txt` on disk, and
 # `scripts/release-publish.ts` derives the remaining work from the remote tag,
-# the npm registry, and the GitHub release. A retry passes the original run id
-# and the manifest hash, so the same candidate is resumed instead of a new
-# version being selected.
+# the npm registry, and the GitHub release. A candidate run attests provenance
+# once, in its own run; a retry passes the original run id, attempt, and
+# manifest hash, so the same candidate and attestation are resumed instead of a
+# new version being selected. The gate verifies through the Actions API that the
+# named original run attempt completed its `attest_artifacts` job successfully
+# before a retry can publish.
 #
 # `release-publication` is shared with Promote Release, so a promotion and the
-# release it triggers never overlap, and `cancel-in-progress` is off because
-# cancelling a publication halfway is exactly what the recovery path exists to
-# avoid.
+# release it triggers never overlap; pending runs queue behind the active one
+# and `cancel-in-progress` stays off because cancelling a publication halfway
+# is exactly what the recovery path exists to avoid.
 
 on:
   push:
@@ -68,9 +73,11 @@ permissions:
   actions: read
 
 concurrency:
-  # Shared with Promote Release: promotions and publications serialize.
+  # Shared with Promote Release: promotions and publications serialize and
+  # pending runs queue behind the active one instead of replacing it.
   group: release-publication
   cancel-in-progress: false
+  queue: max
 
 jobs:
   plan_and_verify:
@@ -87,6 +94,7 @@ jobs:
       has_release: ${{ steps.decision.outputs.has_release }}
       manifest_hash: ${{ steps.mode.outputs.manifest_hash }}
       mode: ${{ steps.mode.outputs.mode }}
+      notes_artifact: release-notes-${{ github.run_id }}-${{ github.run_attempt }}
       original_run_attempt: ${{ steps.mode.outputs.original_run_attempt }}
       original_run_id: ${{ steps.mode.outputs.original_run_id }}
       version: ${{ steps.plan.outputs.version }}
@@ -241,6 +249,7 @@ jobs:
           fi
 
       - name: Upload the planned release notes
+        id: upload-notes
         if: steps.mode.outputs.mode == 'candidate' && steps.plan.outputs.has_release == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -253,6 +262,8 @@ jobs:
     name: Prepare artifacts
     needs: plan_and_verify
     if: needs.plan_and_verify.outputs.has_release == 'true'
+    outputs:
+      bundle_artifact: release-artifacts-${{ github.run_id }}-${{ github.run_attempt }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -292,7 +303,7 @@ jobs:
         if: needs.plan_and_verify.outputs.mode == 'candidate'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release-notes-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ needs.plan_and_verify.outputs.notes_artifact }}
           path: ${{ runner.temp }}/planned
 
       - name: Package the exact release artifact set
@@ -318,6 +329,7 @@ jobs:
             --run-attempt "$GITHUB_RUN_ATTEMPT"
 
       - name: Upload the immutable artifact bundle
+        id: upload-artifacts
         if: needs.plan_and_verify.outputs.mode == 'candidate'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -325,6 +337,39 @@ jobs:
           path: release-artifacts/
           if-no-files-found: error
           retention-days: 30
+
+  attest_artifacts:
+    name: Attest artifact provenance
+    needs:
+      - plan_and_verify
+      - prepare_artifacts
+    if: >-
+      needs.plan_and_verify.outputs.has_release == 'true' &&
+      needs.plan_and_verify.outputs.mode == 'candidate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download the artifact bundle of this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.prepare_artifacts.outputs.bundle_artifact }}
+          path: release-artifacts
+
+      # Provenance belongs to the candidate run that produced the artifacts. A
+      # retry reuses that attestation and never mints one under its own run ID.
+      - name: Attest the provenance of the prepared artifacts
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            release-artifacts/*.tgz
+            release-artifacts/*.tar.gz
+            release-artifacts/*.zip
+            release-artifacts/agent-exporter
 
   smoke_tarball:
     name: Tarball smoke (${{ matrix.os }})
@@ -362,7 +407,7 @@ jobs:
         if: needs.plan_and_verify.outputs.mode == 'candidate'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release-artifacts-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ needs.prepare_artifacts.outputs.bundle_artifact }}
           path: release-artifacts
 
       - name: Download the artifact bundle of the run being resumed
@@ -395,8 +440,7 @@ jobs:
       matrix:
         # Each target runs on a runner of its own architecture, so a claimed
         # archive is always one that actually executed. `macos-15-intel` is the
-        # x64 macOS image; if a plan does not offer it, substitute `macos-13`
-        # without changing the target mapping.
+        # supported x64 macOS image; do not substitute an unsupported runner.
         include:
           - os: ubuntu-latest
             target: linux-x64
@@ -431,7 +475,7 @@ jobs:
         if: needs.plan_and_verify.outputs.mode == 'candidate'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release-artifacts-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ needs.prepare_artifacts.outputs.bundle_artifact }}
           path: release-artifacts
 
       - name: Download the artifact bundle of the run being resumed
@@ -479,24 +523,37 @@ jobs:
     needs:
       - plan_and_verify
       - prepare_artifacts
+      - attest_artifacts
       - smoke_tarball
       - smoke_native
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
       publish: ${{ steps.evaluate.outputs.publish }}
     steps:
       # Fails closed: a failed, cancelled, or unexpectedly skipped job blocks
-      # publication. The only accepted skip is the documented "no releasable
-      # commits" case, which requires a successful plan that reported no release.
+      # publication. Candidate runs require attestation; a retry reuses the
+      # original candidate's attestation, must skip the attestation job, and is
+      # verified against the original run attempt through the Actions API. The
+      # only accepted skip is the documented "no releasable commits" case,
+      # which requires a successful plan that reported no release.
       - name: Evaluate the release gate
         id: evaluate
         env:
+          GATE_ATTEST: ${{ needs.attest_artifacts.result }}
           GATE_HAS_RELEASE: ${{ needs.plan_and_verify.outputs.has_release }}
+          GATE_MODE: ${{ needs.plan_and_verify.outputs.mode }}
           GATE_NATIVE: ${{ needs.smoke_native.result }}
+          GATE_ORIGINAL_RUN_ATTEMPT: ${{ needs.plan_and_verify.outputs.original_run_attempt }}
+          GATE_ORIGINAL_RUN_ID: ${{ needs.plan_and_verify.outputs.original_run_id }}
           GATE_PLAN: ${{ needs.plan_and_verify.result }}
           GATE_PREPARE: ${{ needs.prepare_artifacts.result }}
+          GATE_REPOSITORY: ${{ github.repository }}
           GATE_TARBALL: ${{ needs.smoke_tarball.result }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           # `workflow_dispatch` can name any ref; anything but a release branch is
@@ -515,13 +572,69 @@ jobs:
               fail=1
             fi
           }
+          # Retry mode resumes the candidate attestation from the named original
+          # run attempt instead of minting one locally. Confirm that run attempt
+          # actually completed the `attest_artifacts` job (exposed by the API as
+          # its display name, "Attest artifact provenance") before publishing;
+          # any query failure or missing, skipped, or unsuccessful job fails
+          # closed.
+          verify_original_attestation() {
+            local run_id="$1"
+            local attempt="$2"
+            if [[ ! "$run_id" =~ ^[0-9]+$ || ! "$attempt" =~ ^[1-9][0-9]*$ ]]; then
+              printf '::error::retry mode needs a numeric original_run_id and original_run_attempt to verify the candidate attestation.\n'
+              return 1
+            fi
+            local result
+            if ! result=$(
+              {
+                gh api \
+                  "repos/${GATE_REPOSITORY}/actions/runs/${run_id}/attempts/${attempt}/jobs?per_page=100" |
+                  jq -r '
+                    [.jobs[]
+                      | select(.workflow_name == "Release" and .name == "Attest artifact provenance")]
+                    | if length == 0 then "missing"
+                      elif all(.[]; .status == "completed" and .conclusion == "success") then "success"
+                      else (map((.status // "none") + "/" + (.conclusion // "none")) | join(","))
+                      end
+                  '
+              } 2>&1
+            ); then
+              printf '::error::could not verify attest_artifacts for original run %s attempt %s: %s\n' "$run_id" "$attempt" "$(printf '%s' "$result" | tr '\n' ' ')"
+              return 1
+            fi
+            case "$result" in
+              success) return 0 ;;
+              missing)
+                printf '::error::original run %s attempt %s has no attest_artifacts job; a retry cannot publish without the candidate attestation.\n' "$run_id" "$attempt"
+                return 1
+                ;;
+              *)
+                printf '::error::original run %s attempt %s attest_artifacts job is "%s", expected "completed/success".\n' "$run_id" "$attempt" "$result"
+                return 1
+                ;;
+            esac
+          }
           require_success plan_and_verify "$GATE_PLAN"
           if [ "$GATE_HAS_RELEASE" = 'true' ]; then
             require_success prepare_artifacts "$GATE_PREPARE"
+            if [ "$GATE_MODE" = 'candidate' ]; then
+              require_success attest_artifacts "$GATE_ATTEST"
+            elif [ "$GATE_MODE" = 'retry' ]; then
+              if [ "$GATE_ATTEST" != 'skipped' ]; then
+                printf '::error::attest_artifacts finished as "%s" in retry mode; expected "skipped".\n' "$GATE_ATTEST"
+                fail=1
+              elif ! verify_original_attestation "$GATE_ORIGINAL_RUN_ID" "$GATE_ORIGINAL_RUN_ATTEMPT"; then
+                fail=1
+              fi
+            else
+              printf '::error::unknown publication mode "%s"; the gate fails closed.\n' "$GATE_MODE"
+              fail=1
+            fi
             require_success smoke_tarball "$GATE_TARBALL"
             require_success smoke_native "$GATE_NATIVE"
           else
-            for result in "$GATE_PREPARE" "$GATE_TARBALL" "$GATE_NATIVE"; do
+            for result in "$GATE_PREPARE" "$GATE_ATTEST" "$GATE_TARBALL" "$GATE_NATIVE"; do
               case "$result" in
                 success | skipped) ;;
                 *)
@@ -546,6 +659,7 @@ jobs:
     name: Publish release
     needs:
       - plan_and_verify
+      - prepare_artifacts
       - release_gate
     # Three independent conditions: a green gate, an explicit enable switch, and
     # a release branch. Any of them missing means nothing is written.
@@ -562,7 +676,6 @@ jobs:
       contents: read
       actions: read
       id-token: write
-      attestations: write
     steps:
       # Tags, releases, and the metadata commit use the release app identity, so
       # the rulesets can keep blocking `GITHUB_TOKEN` writes.
@@ -597,7 +710,7 @@ jobs:
         if: needs.plan_and_verify.outputs.mode == 'candidate'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release-artifacts-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ needs.prepare_artifacts.outputs.bundle_artifact }}
           path: release-artifacts
 
       - name: Download the artifact bundle of the run being resumed
@@ -642,12 +755,3 @@ jobs:
             args+=(--original-run-id "$RELEASE_ORIGINAL_RUN_ID" --manifest-hash "$RELEASE_MANIFEST_HASH")
           fi
           bun run scripts/release-publish.ts "${args[@]}"
-
-      - name: Attest the provenance of the published artifacts
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: |
-            release-artifacts/*.tgz
-            release-artifacts/*.tar.gz
-            release-artifacts/*.zip
-            release-artifacts/agent-exporter

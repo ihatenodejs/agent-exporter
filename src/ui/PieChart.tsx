@@ -47,6 +47,184 @@ const GOLDEN_ANGLE = 137.507_764_050_037_85;
 const GENERATED_SATURATION = 72;
 const GENERATED_LIGHTNESS = 58;
 const ONE_LINE_BREAK_PATTERN = /[\t\r\n]+/g;
+const SINGLE_WIDTH_MARKERS =
+  '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+interface LegendLabelEntry {
+  readonly label: string;
+  readonly width: number;
+}
+
+const takePrefixByWidth = (value: string, maxWidth: number): string => {
+  if (maxWidth <= 0) {
+    return '';
+  }
+  let result = '';
+  let width = 0;
+  for (const character of value) {
+    const characterWidth = Bun.stringWidth(character);
+    if (width + characterWidth > maxWidth) {
+      break;
+    }
+    result += character;
+    width += characterWidth;
+  }
+  return result;
+};
+
+const takeSuffixByWidth = (value: string, maxWidth: number): string => {
+  if (maxWidth <= 0) {
+    return '';
+  }
+  let result = '';
+  let width = 0;
+  const characters = Array.from(value);
+  for (let index = characters.length - 1; index >= 0; index -= 1) {
+    const character = characters[index] ?? '';
+    const characterWidth = Bun.stringWidth(character);
+    if (width + characterWidth > maxWidth) {
+      break;
+    }
+    result = character + result;
+    width += characterWidth;
+  }
+  return result;
+};
+
+const truncateLabelEnd = (label: string, width: number): string => {
+  if (width <= 0) {
+    return '';
+  }
+  if (Bun.stringWidth(label) <= width) {
+    return label;
+  }
+  if (width === 1) {
+    return '…';
+  }
+  return `${takePrefixByWidth(label, width - 1)}…`;
+};
+
+const truncateLabelMiddle = (
+  label: string,
+  width: number,
+  suffixWidth: number,
+): string => {
+  if (width <= 0) {
+    return '';
+  }
+  if (Bun.stringWidth(label) <= width) {
+    return label;
+  }
+  const boundedSuffixWidth = Math.max(0, Math.min(suffixWidth, width - 1));
+  const prefixWidth = width - 1 - boundedSuffixWidth;
+  const prefix = takePrefixByWidth(label, prefixWidth);
+  const suffix = takeSuffixByWidth(label, boundedSuffixWidth);
+  return `${prefix}…${suffix}`;
+};
+
+const collectCollisionGroups = (labels: readonly string[]): number[][] => {
+  const groups = new Map<string, number[]>();
+  for (const [index, label] of labels.entries()) {
+    const group = groups.get(label);
+    if (group) {
+      group.push(index);
+    } else {
+      groups.set(label, [index]);
+    }
+  }
+  return [...groups.values()].filter((group) => group.length > 1);
+};
+
+const fitLegendLabels = (entries: readonly LegendLabelEntry[]): string[] => {
+  const fitted = entries.map((entry) =>
+    truncateLabelEnd(entry.label, entry.width),
+  );
+
+  for (const group of collectCollisionGroups(fitted)) {
+    const groupSet = new Set(group);
+    const outsideLabels = new Set(
+      fitted.filter((_, index) => !groupSet.has(index)),
+    );
+    const minWidth = Math.min(...group.map((index) => entries[index].width));
+    const maxSuffixWidth = Math.max(0, minWidth - 1);
+    const targetSuffixWidth =
+      minWidth >= 3
+        ? Math.min(minWidth - 2, Math.max(4, Math.floor(minWidth / 2)))
+        : 1;
+    const suffixWidths: number[] = [];
+    for (let width = targetSuffixWidth; width >= 1; width -= 1) {
+      suffixWidths.push(width);
+    }
+    for (
+      let width = targetSuffixWidth + 1;
+      width <= maxSuffixWidth;
+      width += 1
+    ) {
+      suffixWidths.push(width);
+    }
+
+    let chosen: string[] | undefined;
+    for (const suffixWidth of suffixWidths) {
+      const candidates = group.map((index) =>
+        truncateLabelMiddle(
+          entries[index].label,
+          entries[index].width,
+          suffixWidth,
+        ),
+      );
+      if (
+        new Set(candidates).size === group.length &&
+        candidates.every((candidate) => !outsideLabels.has(candidate))
+      ) {
+        chosen = candidates;
+        break;
+      }
+    }
+
+    if (chosen) {
+      const selected = chosen;
+      group.forEach((index, candidateIndex) => {
+        fitted[index] = selected[candidateIndex] ?? fitted[index];
+      });
+      continue;
+    }
+
+    const assigned = new Set(outsideLabels);
+    for (const index of group) {
+      const {label, width} = entries[index];
+      let markerLabel = truncateLabelEnd(label, width);
+      for (let markerIndex = 0; markerIndex < 1024; markerIndex += 1) {
+        const rawMarker =
+          width >= 2
+            ? `#${markerIndex.toString(36)}`
+            : (SINGLE_WIDTH_MARKERS[
+                markerIndex % SINGLE_WIDTH_MARKERS.length
+              ] ?? '');
+        const marker =
+          Bun.stringWidth(rawMarker) <= width
+            ? rawMarker
+            : takePrefixByWidth(rawMarker, width);
+        const markerWidth = Bun.stringWidth(marker);
+        if (markerWidth <= 0 || markerWidth > width) {
+          continue;
+        }
+        const base =
+          width - markerWidth > 0
+            ? truncateLabelEnd(label, width - markerWidth)
+            : '';
+        const candidate = `${base}${marker}`;
+        if (!assigned.has(candidate)) {
+          markerLabel = candidate;
+          break;
+        }
+      }
+      fitted[index] = markerLabel;
+      assigned.add(markerLabel);
+    }
+  }
+
+  return fitted;
+};
 
 const normalizeColor = (color: string): string => {
   const normalized = color.trim().toLowerCase();
@@ -470,12 +648,18 @@ export const PieChart = memo(function PieChart({
   }, [normalizedSlices, total]);
 
   const layout = useMemo(() => {
-    const metrics = coloredSlices.map((slice) => {
-      const label = fitLegend
+    const normalizedLabels = coloredSlices.map((slice) =>
+      fitLegend
         ? slice.label.replace(ONE_LINE_BREAK_PATTERN, ' ')
-        : slice.label;
-      return getLegendEntryMetrics(slice, showPercentages, label);
-    });
+        : slice.label,
+    );
+    const metrics = coloredSlices.map((slice, index) =>
+      getLegendEntryMetrics(
+        slice,
+        showPercentages,
+        normalizedLabels[index] ?? '',
+      ),
+    );
     const entryWidths = metrics.map((metric) => metric.totalWidth);
     const longestEntryWidth = Math.max(0, ...entryWidths);
     const widestSuffixWidth = metrics.reduce(
@@ -483,9 +667,12 @@ export const PieChart = memo(function PieChart({
         Math.max(maximum, metric.percentageWidth + metric.valueWidth),
       0,
     );
+    const titleWidth = title ? Bun.stringWidth(title) : 0;
     const rightLegendFits = fitLegend
-      ? PREFERRED_DIAMETER + 2 + 2 + 1 + widestSuffixWidth <= boundedWidth
-      : PREFERRED_DIAMETER + 2 + longestEntryWidth <= boundedWidth;
+      ? PREFERRED_DIAMETER + 2 + Math.max(titleWidth, 3 + widestSuffixWidth) <=
+        boundedWidth
+      : PREFERRED_DIAMETER + 2 + Math.max(longestEntryWidth, titleWidth) <=
+        boundedWidth;
     const legendOnRight = showLegend && rightLegendFits;
     const availableLegendWidth = Math.max(
       0,
@@ -497,10 +684,13 @@ export const PieChart = memo(function PieChart({
             Math.min(entryWidth, availableLegendWidth),
           )
         : entryWidths;
-    const legendWidth =
+    const baseLegendWidth =
       legendOnRight && fitLegend
         ? Math.max(0, ...allocatedEntryWidths)
         : longestEntryWidth;
+    const legendWidth = legendOnRight
+      ? Math.max(baseLegendWidth, titleWidth)
+      : baseLegendWidth;
     const diameter = Math.max(
       1,
       Math.min(
@@ -512,14 +702,40 @@ export const PieChart = memo(function PieChart({
           : boundedWidth,
       ),
     );
+    const displayLabels = fitLegend
+      ? fitLegendLabels(
+          coloredSlices.map((_, index) => {
+            const metric = metrics[index];
+            const entryWidth = allocatedEntryWidths[index] ?? boundedWidth;
+            return {
+              label: normalizedLabels[index] ?? '',
+              width: Math.max(
+                1,
+                Math.min(entryWidth, boundedWidth) -
+                  2 -
+                  metric.percentageWidth -
+                  metric.valueWidth,
+              ),
+            };
+          }),
+        )
+      : normalizedLabels;
 
     return {
       diameter,
+      displayLabels,
       entryWidths: allocatedEntryWidths,
       legendOnRight,
       legendWidth,
     };
-  }, [boundedWidth, coloredSlices, showLegend, showPercentages, fitLegend]);
+  }, [
+    boundedWidth,
+    coloredSlices,
+    showLegend,
+    showPercentages,
+    fitLegend,
+    title,
+  ]);
 
   const rasterRows = useMemo(
     () =>
@@ -553,10 +769,8 @@ export const PieChart = memo(function PieChart({
   const legendEntry = (
     slice: ColoredSlice,
     entryWidth: number,
+    label: string,
   ): ReactElement => {
-    const label = fitLegend
-      ? slice.label.replace(ONE_LINE_BREAK_PATTERN, ' ')
-      : slice.label;
     const {percentageWidth, valueWidth} = getLegendEntryMetrics(
       slice,
       showPercentages,
@@ -652,17 +866,18 @@ export const PieChart = memo(function PieChart({
             >
               {titleInLegend ? (
                 <Box
-                  width={Math.max(
-                    layout.legendWidth,
-                    Bun.stringWidth(title ?? ''),
-                  )}
+                  width={layout.legendWidth}
                   flexShrink={0}
                 >
                   <Text bold>{title}</Text>
                 </Box>
               ) : null}
               {coloredSlices.map((slice, index) =>
-                legendEntry(slice, layout.entryWidths[index] ?? boundedWidth),
+                legendEntry(
+                  slice,
+                  layout.entryWidths[index] ?? boundedWidth,
+                  layout.displayLabels[index] ?? slice.label,
+                ),
               )}
             </Box>
           ) : null}

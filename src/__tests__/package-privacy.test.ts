@@ -4,6 +4,11 @@ import {fileURLToPath} from 'url';
 
 import {describe, expect, it} from 'bun:test';
 
+import {
+  findForbiddenPackagePaths,
+  isForbiddenPackagePath,
+} from '../../scripts/package-privacy';
+
 const repositoryRoot = fileURLToPath(new URL('../../', import.meta.url));
 
 interface PackageManifest {
@@ -30,7 +35,6 @@ const forbiddenPathPatterns: readonly RegExp[] = [
   /\.test\.[cm]?[jt]sx?$/,
   /^dist\//,
   /(?:^|\/)node_modules\//,
-  /\.(?:db|sqlite|sqlite3)$/,
   /\.(?:tgz|log)$/,
   /(?:^|\/)\.env(?:\.|$)/,
   /(?:^|\/)\.DS_Store$/,
@@ -69,6 +73,25 @@ const packDryRun = async (): Promise<readonly string[]> => {
   return result.files.map((file) => file.path);
 };
 
+describe('shared package privacy rules', () => {
+  it('rejects a synthetic sqlite fixture and sidecars from package contents', () => {
+    const paths = [
+      'src/usage.sqlite',
+      'src/usage.sqlite3',
+      'src/usage.db-wal',
+      'src/usage.SQLITE3-SHM',
+      'src/cli.ts',
+    ];
+    expect(findForbiddenPackagePaths(paths)).toEqual([
+      'src/usage.sqlite',
+      'src/usage.sqlite3',
+      'src/usage.db-wal',
+      'src/usage.SQLITE3-SHM',
+    ]);
+    expect(isForbiddenPackagePath('src/cli.ts')).toBe(false);
+  });
+});
+
 describe('package manifest privacy rules', () => {
   it('negates test and fixture directories from the published file list', () => {
     const negations = manifest.files.filter((entry) => entry.startsWith('!'));
@@ -100,6 +123,7 @@ describe.skipIf(npmCommand() === null)('packed tarball contents', () => {
     expect(paths).toContain('README.md');
 
     for (const path of paths) {
+      expect(isForbiddenPackagePath(path)).toBe(false);
       for (const pattern of forbiddenPathPatterns) {
         expect(path).not.toMatch(pattern);
       }

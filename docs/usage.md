@@ -94,10 +94,12 @@ Pie charts choose a glyph density from the terminal identity:
 - Ghostty stable `1.2.0` or newer draws octants (`octant`).
 - Tern stable `0.9.61` or newer draws sextants (`sextant`).
 - WezTerm builds from `20210814-124438` onward draw sextants (`sextant`).
-- Other terminals, unknown versions, and profiles with custom glyph fonts or
-  unsupported renderers use half blocks (`half-block`). tmux and screen also use
-  half blocks because they can hide the terminal identity; SSH and shared panes
-  can likewise hide or stale it.
+- Other terminals and unknown versions use half blocks (`half-block`). Detection
+  assumes default terminal glyph support; if you use a custom glyph font or an
+  unsupported renderer, set `AGENT_EXPORTER_PIE_DETAIL=half-block`. tmux and
+  screen (including dotted `screen.*` and `tmux.*` TERM names) also use half
+  blocks because they can hide the terminal identity; SSH and shared panes can
+  likewise hide or stale it.
 
 Set `AGENT_EXPORTER_PIE_DETAIL=half-block` to disable high detail:
 

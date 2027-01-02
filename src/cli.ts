@@ -23,6 +23,7 @@ import {
 import {normalizeAndLogError} from './core/error-utils';
 import {isHarnessInstalled} from './core/harness-availability';
 import {loadCachedPricing, syncPricingIfNeeded} from './core/pricing-sync';
+import {resolveProjectFilterInput} from './core/project-utils';
 import {computeUsageSummary, type UsageSummary} from './core/statistics';
 import {DatabaseManager} from './database/manager';
 import {initializeDatabase} from './database/schema';
@@ -603,6 +604,7 @@ async function displayStats(
   try {
     const db = initializeDatabase(dbPath);
     dbManager = new DatabaseManager(db);
+    const projectFilter = resolveProjectFilterInput(project, process.cwd());
 
     const rangeDescription = getDateRangeDescription(startDate, endDate);
     const summary = loadUsageSummary(
@@ -610,7 +612,7 @@ async function displayStats(
       startDate,
       endDate,
       provider,
-      project,
+      projectFilter,
     );
 
     const {StatsApp} = await import('./ui/stats-app');
@@ -622,7 +624,7 @@ async function displayStats(
         rangeDescription,
         useRawLabels,
         showHidden,
-        projectFilter: project,
+        projectFilter,
       }),
     );
 
@@ -651,6 +653,7 @@ async function displayDashboard(
   try {
     const db = initializeDatabase(dbPath);
     dbManager = new DatabaseManager(db);
+    const projectFilter = resolveProjectFilterInput(project, process.cwd());
 
     let currentPeriod: TimePeriod = 'daily';
     let currentStartDate = startDate;
@@ -673,7 +676,10 @@ async function displayDashboard(
         currentStartDate,
         direction,
       );
-      const dateBounds = dbManager?.getMessageDateBounds(provider, project);
+      const dateBounds = dbManager?.getMessageDateBounds(
+        provider,
+        projectFilter,
+      );
 
       if (
         !dateBounds ||
@@ -694,7 +700,9 @@ async function displayDashboard(
 
     const updateTerminalTitle = (): void => {
       if (process.stdout.isTTY) {
-        const projectLabel = project ? ` - Project: ${project}` : '';
+        const projectLabel = projectFilter
+          ? ` - Project: ${projectFilter}`
+          : '';
         process.stdout.write(
           `\x1B]0;Agent Exporter Live (${getCurrentRangeDescription()}${projectLabel})\x07`,
         );
@@ -761,7 +769,10 @@ async function displayDashboard(
 
       await syncFromProviders(refreshIntervalSeconds, isManualRefresh);
 
-      const dateBounds = dbManager.getMessageDateBounds(provider, project);
+      const dateBounds = dbManager.getMessageDateBounds(
+        provider,
+        projectFilter,
+      );
       const canNavigatePrevious = Boolean(
         dateBounds && currentStartDate > dateBounds.earliest,
       );
@@ -774,7 +785,7 @@ async function displayDashboard(
         currentStartDate,
         currentEndDate,
         provider,
-        project,
+        projectFilter,
       );
       return {
         summary,
@@ -795,7 +806,7 @@ async function displayDashboard(
       React.createElement(DashboardContainer, {
         getRangeDescription: getCurrentRangeDescription,
         useRawLabels,
-        projectFilter: project,
+        projectFilter,
         fetchData: fetchDashboardData,
         onPeriodChange: updatePeriod,
         onPeriodNavigate: navigatePeriod,

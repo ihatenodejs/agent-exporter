@@ -319,32 +319,41 @@ const HeaderCard = memo(function HeaderCard({
 
   if (compact) {
     return (
-      <Box
-        flexDirection="row"
-        justifyContent="space-between"
-      >
-        <Text wrap="truncate-end">
-          <Text
-            color="cyanBright"
-            bold
-          >
-            Agent Exporter
-          </Text>{' '}
-          <Text color="magentaBright">{rangeDescription}</Text>{' '}
-          <Text color="gray">({periodLabel})</Text>
-          {projectFilter ? (
-            <Text color="magentaBright">{` • Project: ${projectFilter}`}</Text>
-          ) : null}
-        </Text>
-        <Text
-          color="gray"
-          wrap="truncate-end"
+      <Box flexDirection="column">
+        <Box
+          flexDirection="row"
+          justifyContent="space-between"
         >
-          {lastUpdated.toLocaleTimeString()}
-          {isSyncing && ' • Syncing'}
-          {isLoading && ' • Loading'} •{' '}
-          {autoRefresh ? `${timeUntilRefresh}s` : 'paused'}
-        </Text>
+          <Text wrap="truncate-end">
+            <Text
+              color="cyanBright"
+              bold
+            >
+              Agent Exporter
+            </Text>{' '}
+            <Text color="magentaBright">{rangeDescription}</Text>{' '}
+            <Text color="gray">({periodLabel})</Text>
+          </Text>
+          <Text
+            color="gray"
+            wrap="truncate-end"
+          >
+            {lastUpdated.toLocaleTimeString()}
+            {isSyncing && ' • Syncing'}
+            {isLoading && ' • Loading'} •{' '}
+            {autoRefresh ? `${timeUntilRefresh}s` : 'paused'}
+          </Text>
+        </Box>
+        {projectFilter ? (
+          <Box>
+            <Text
+              color="magentaBright"
+              wrap="truncate-end"
+            >
+              {`Project: ${projectFilter}`}
+            </Text>
+          </Box>
+        ) : null}
       </Box>
     );
   }
@@ -665,7 +674,11 @@ export const Dashboard = ({
   const topPanelLeftWidth = Math.floor((contentWidth - chromePanelGap) / 2);
   const topPanelRightWidth = contentWidth - chromePanelGap - topPanelLeftWidth;
   const isSideBySideChrome = isWideLayout || isGridLayout;
-  const headerHeight = isCompactChrome ? 1 : 7 + (projectFilter ? 1 : 0);
+  const headerHeight = isCompactChrome
+    ? projectFilter
+      ? 2
+      : 1
+    : 7 + (projectFilter ? 1 : 0);
   const controlsHeight = isCompactChrome ? 1 : 8;
   const chromeHeight = isSideBySideChrome
     ? Math.max(headerHeight + 1, controlsHeight) + 1
@@ -995,7 +1008,7 @@ export const Dashboard = ({
     tableOnlyVisibleCount,
   );
   const projectLabels = formatProjectLabels(
-    maxVisibleProjectRows.map((row) => row.name),
+    sortedProjectRows.map((row) => row.name),
   );
   const shareForProject = (row: (typeof sortedProjectRows)[number]): string =>
     summary.totals.totalCost > 0

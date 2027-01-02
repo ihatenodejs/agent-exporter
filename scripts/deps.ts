@@ -343,6 +343,12 @@ export function planUpdateCommands(options: UpdatePlanOptions): UpdatePlan {
     targets.push(name);
   }
 
+  // Never fall back to a bare `bun update`: an empty target set means there is
+  // nothing eligible to change.
+  if (targets.length === 0) {
+    return {commands: [], skipped};
+  }
+
   const updateCommand = ['bun', 'update'];
   if (options.mode === 'latest') {
     updateCommand.push('--latest');
@@ -520,6 +526,11 @@ async function runUpdate(options: UpdateCliOptions): Promise<number> {
   });
   for (const entry of plan.skipped) {
     console.log(`[deps] holding ${entry.name}: ${entry.reason}`);
+  }
+
+  if (plan.commands.length === 0) {
+    console.log('[deps] no eligible packages to update');
+    return 0;
   }
 
   if (options.dryRun) {

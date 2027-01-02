@@ -1,4 +1,4 @@
-import {existsSync, readdirSync, readFileSync} from 'fs';
+import {existsSync, readdirSync, readFileSync, statSync} from 'fs';
 import {homedir} from 'os';
 import {join, resolve} from 'path';
 
@@ -26,6 +26,11 @@ interface VibeUsage {
   readonly cached_input_tokens?: unknown;
   readonly cache_write_tokens?: unknown;
   readonly reasoning_tokens?: unknown;
+  readonly inputTokens?: unknown;
+  readonly outputTokens?: unknown;
+  readonly cachedInputTokens?: unknown;
+  readonly cacheWriteTokens?: unknown;
+  readonly reasoningTokens?: unknown;
 }
 
 interface VibeMeta {
@@ -35,16 +40,245 @@ interface VibeMeta {
   readonly config?: {
     readonly active_model?: unknown;
     readonly model_name?: unknown;
-  };
+  } | null;
 }
 
-interface ParsedActionUsage {
-  readonly actionId: string;
+interface TokenUsage {
   readonly inputTokens: number;
   readonly outputTokens: number;
   readonly reasoningTokens: number;
   readonly cacheCreationTokens: number;
   readonly cacheReadTokens: number;
+}
+
+interface ParsedActionUsage extends TokenUsage {
+  readonly actionId: string;
+}
+
+export interface MistralVibeAdapterOptions {
+  readonly env?: NodeJS.ProcessEnv;
+}
+
+const CONFIG_MODEL_SECTIONS: Readonly<Record<string, true | undefined>> = {
+  '': true,
+  default: true,
+  defaults: true,
+  general: true,
+  llm: true,
+  model: true,
+  models: true,
+  session: true,
+  vibe: true,
+  agent: true,
+};
+
+const CONFIG_MODEL_KEY_PRIORITY: Readonly<Record<string, number | undefined>> =
+  {
+    default_model: 0,
+    active_model: 1,
+    model_name: 2,
+    model: 3,
+  };
+
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function readJsonObject(path: string): Record<string, unknown> | undefined {
+  if (!existsSync(path)) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
+    return typeof parsed === 'object' &&
+      parsed !== null &&
+      !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function findStateFile(
+  sessionDir: string,
+  fileName: string,
+): string | undefined {
+  const preferredCandidates = [
+    join(sessionDir, fileName),
+    join(sessionDir, 'current', fileName),
+    join(sessionDir, 'current-generation', fileName),
+    join(sessionDir, 'generations', 'current', fileName),
+  ];
+  for (const candidate of preferredCandidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+
+  const visit = (dir: string, depth: number): string | undefined => {
+    if (depth <= 0) return undefined;
+    let directoryNames: string[];
+    try {
+      directoryNames = readdirSync(dir, {withFileTypes: true})
+        .filter(
+          (entry) =>
+            entry.isDirectory() &&
+            entry.name !== 'journal' &&
+            !entry.name.startsWith('.'),
+        )
+        .map((entry) => entry.name)
+        .sort()
+        .reverse();
+    } catch {
+      return undefined;
+    }
+    for (const directoryName of directoryNames) {
+      const candidate = join(dir, directoryName, fileName);
+      if (existsSync(candidate)) return candidate;
+    }
+    for (const directoryName of directoryNames) {
+      const candidate = visit(join(dir, directoryName), depth - 1);
+      if (candidate) return candidate;
+    }
+    return undefined;
+  };
+
+  return visit(sessionDir, 2);
+}
+
+function normalizeUsage(usage: VibeUsage): TokenUsage | undefined {
+  const rawInput = toNonNegativeInt(usage.input_tokens ?? usage.inputTokens);
+  const cacheReadTokens = toNonNegativeInt(
+    usage.cached_input_tokens ?? usage.cachedInputTokens,
+  );
+  const cacheCreationTokens = toNonNegativeInt(
+    usage.cache_write_tokens ?? usage.cacheWriteTokens,
+  );
+  const inputTokens = Math.max(
+    0,
+    rawInput - cacheReadTokens - cacheCreationTokens,
+  );
+  const outputTokens = toNonNegativeInt(
+    usage.output_tokens ?? usage.outputTokens,
+  );
+  const reasoningTokens = toNonNegativeInt(
+    usage.reasoning_tokens ?? usage.reasoningTokens,
+  );
+
+  if (
+    inputTokens === 0 &&
+    outputTokens === 0 &&
+    reasoningTokens === 0 &&
+    cacheCreationTokens === 0 &&
+    cacheReadTokens === 0
+  ) {
+    return undefined;
+  }
+
+  return {
+    inputTokens,
+    outputTokens,
+    reasoningTokens,
+    cacheCreationTokens,
+    cacheReadTokens,
+  };
+}
+
+function readVibeConfigDefaultModel(
+  env: NodeJS.ProcessEnv,
+): string | undefined {
+  const vibeHome = env.VIBE_HOME?.trim();
+  if (!vibeHome) return undefined;
+
+  const configPath = join(vibeHome, 'config.toml');
+  if (!existsSync(configPath)) return undefined;
+
+  let content: string;
+  try {
+    content = readFileSync(configPath, 'utf8');
+  } catch {
+    return undefined;
+  }
+
+  let section = '';
+  let best: {priority: number; value: string} | undefined;
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.replace(/#.*$/, '').trim();
+    if (!line) continue;
+
+    const sectionMatch = /^\[([^\]]+)\]$/.exec(line);
+    if (sectionMatch) {
+      section = sectionMatch[1].trim().toLowerCase();
+      continue;
+    }
+
+    const pairMatch = /^([A-Za-z0-9_.-]+)\s*=\s*(.+)$/.exec(line);
+    if (!pairMatch) continue;
+    const key = pairMatch[1].toLowerCase();
+    const priority = CONFIG_MODEL_KEY_PRIORITY[key];
+    if (priority === undefined) continue;
+    if (key === 'model' && !CONFIG_MODEL_SECTIONS[section]) continue;
+
+    const rawValue = pairMatch[2].trim();
+    const quote = rawValue[0];
+    const value =
+      (quote === '"' || quote === "'") &&
+      rawValue.length >= 2 &&
+      rawValue.endsWith(quote)
+        ? rawValue.slice(1, -1)
+        : rawValue;
+    const trimmedValue = value.trim();
+    if (!trimmedValue) continue;
+
+    if (!best || priority < best.priority) {
+      best = {priority, value: trimmedValue};
+    }
+  }
+
+  return best?.value;
+}
+
+function parseRuntimeStateModel(sessionDir: string): string | undefined {
+  const statePath = findStateFile(sessionDir, 'runtime-state.json');
+  const state = statePath ? readJsonObject(statePath) : undefined;
+  const metadata = state?.session_metadata;
+  if (
+    typeof metadata !== 'object' ||
+    metadata === null ||
+    Array.isArray(metadata)
+  ) {
+    return undefined;
+  }
+
+  const activeModel = (metadata as Record<string, unknown>).active_model;
+  return typeof activeModel === 'string' && activeModel.trim().length > 0
+    ? activeModel.trim()
+    : undefined;
+}
+
+function parseProjectionTokenUsage(sessionDir: string): TokenUsage | undefined {
+  const statePath = findStateFile(sessionDir, 'projection-state.json');
+  const state = statePath ? readJsonObject(statePath) : undefined;
+  const session = state?.session;
+  if (
+    typeof session !== 'object' ||
+    session === null ||
+    Array.isArray(session)
+  ) {
+    return undefined;
+  }
+
+  const tokenUsage = (session as Record<string, unknown>).tokenUsage;
+  if (
+    typeof tokenUsage !== 'object' ||
+    tokenUsage === null ||
+    Array.isArray(tokenUsage)
+  ) {
+    return undefined;
+  }
+
+  return normalizeUsage(tokenUsage);
 }
 
 function toNonNegativeInt(value: unknown): number {
@@ -93,15 +327,17 @@ function parseSessionMeta(sessionDir: string): {
       typeof parsed.session_id === 'string' && parsed.session_id.trim()
         ? parsed.session_id.trim()
         : undefined;
+    const config =
+      typeof parsed.config === 'object' && parsed.config !== null
+        ? parsed.config
+        : undefined;
     const activeModel =
-      typeof parsed.config?.active_model === 'string' &&
-      parsed.config.active_model.trim()
-        ? parsed.config.active_model.trim()
+      typeof config?.active_model === 'string' && config.active_model.trim()
+        ? config.active_model.trim()
         : undefined;
     const modelName =
-      typeof parsed.config?.model_name === 'string' &&
-      parsed.config.model_name.trim()
-        ? parsed.config.model_name.trim()
+      typeof config?.model_name === 'string' && config.model_name.trim()
+        ? config.model_name.trim()
         : undefined;
     const fallbackTimestamp =
       parseTimestampMs(parsed.end_time) ?? parseTimestampMs(parsed.start_time);
@@ -172,34 +408,10 @@ function parseJournalFiles(journalDir: string): {
 
         if (!actionId || !usage) continue;
 
-        const rawInput = toNonNegativeInt(usage.input_tokens);
-        const cacheReadTokens = toNonNegativeInt(usage.cached_input_tokens);
-        const cacheCreationTokens = toNonNegativeInt(usage.cache_write_tokens);
-        const inputTokens = Math.max(
-          0,
-          rawInput - cacheReadTokens - cacheCreationTokens,
-        );
-        const outputTokens = toNonNegativeInt(usage.output_tokens);
-        const reasoningTokens = toNonNegativeInt(usage.reasoning_tokens);
+        const normalized = normalizeUsage(usage);
+        if (!normalized) continue;
 
-        if (
-          inputTokens === 0 &&
-          outputTokens === 0 &&
-          reasoningTokens === 0 &&
-          cacheCreationTokens === 0 &&
-          cacheReadTokens === 0
-        ) {
-          continue;
-        }
-
-        actions.push({
-          actionId,
-          inputTokens,
-          outputTokens,
-          reasoningTokens,
-          cacheCreationTokens,
-          cacheReadTokens,
-        });
+        actions.push({actionId, ...normalized});
       } else if (record.type === 'projection_delta') {
         const deltas = Array.isArray(payload.delta) ? payload.delta : [];
         for (const delta of deltas) {
@@ -222,6 +434,28 @@ function parseJournalFiles(journalDir: string): {
   }
 
   return {actions, timestampsByActionId};
+}
+
+function latestActionTimestamp(
+  actions: readonly ParsedActionUsage[],
+  timestampsByActionId: ReadonlyMap<string, number>,
+): number | undefined {
+  let latest: number | undefined;
+  for (const action of actions) {
+    const timestamp = timestampsByActionId.get(action.actionId);
+    if (
+      timestamp !== undefined &&
+      (latest === undefined || timestamp > latest)
+    ) {
+      latest = timestamp;
+    }
+  }
+  if (latest !== undefined) return latest;
+
+  for (const timestamp of timestampsByActionId.values()) {
+    if (latest === undefined || timestamp > latest) latest = timestamp;
+  }
+  return latest;
 }
 
 /**
@@ -247,7 +481,7 @@ export function discoverMistralVibeSources(
 
   for (const candidate of candidates) {
     const normalized = resolve(candidate);
-    if (seenPaths.has(normalized) || !existsSync(normalized)) continue;
+    if (seenPaths.has(normalized) || !isDirectory(normalized)) continue;
     seenPaths.add(normalized);
     sources.push({
       provider: MISTRAL_VIBE_PROVIDER,
@@ -262,8 +496,13 @@ export class MistralVibeAdapter implements MessagesProviderAdapter {
   name = 'mistral-vibe' as const;
   dataType = 'messages' as const;
   private readonly sources: readonly MistralVibeSource[] | undefined;
+  private readonly options: MistralVibeAdapterOptions;
 
-  constructor(sourcesOrPath?: string | readonly MistralVibeSource[]) {
+  constructor(
+    sourcesOrPath?: string | readonly MistralVibeSource[],
+    options: MistralVibeAdapterOptions = {},
+  ) {
+    this.options = options;
     if (typeof sourcesOrPath === 'string') {
       this.sources = [
         {
@@ -280,6 +519,10 @@ export class MistralVibeAdapter implements MessagesProviderAdapter {
     const sources = this.sources ?? discoverMistralVibeSources();
     const messages: UnifiedMessage[] = [];
     const seenActionIds = new Set<string>();
+    const seenSessionUsageIds = new Set<string>();
+    const env = this.options.env ?? process.env;
+    let configModel: string | undefined;
+    let configModelLoaded = false;
 
     for (const source of sources) {
       if (!existsSync(source.sessionsPath)) continue;
@@ -302,10 +545,53 @@ export class MistralVibeAdapter implements MessagesProviderAdapter {
         try {
           const meta = parseSessionMeta(sessionDir);
           const sessionId = meta.sessionId ?? dirName;
-          const model = meta.model ?? 'mistral-vibe-unknown';
+          let model = parseRuntimeStateModel(sessionDir) ?? meta.model;
+          if (!model) {
+            if (!configModelLoaded) {
+              configModel = readVibeConfigDefaultModel(env);
+              configModelLoaded = true;
+            }
+            model = configModel ?? 'mistral-vibe-unknown';
+          }
+          const projectionUsage = parseProjectionTokenUsage(sessionDir);
           const {actions, timestampsByActionId} = parseJournalFiles(
             join(sessionDir, 'journal'),
           );
+
+          if (projectionUsage) {
+            const timestamp =
+              meta.fallbackTimestamp ??
+              latestActionTimestamp(actions, timestampsByActionId);
+            if (timestamp !== undefined) {
+              const sessionUsageId = `session:${sessionId}:usage`;
+              if (!seenSessionUsageIds.has(sessionUsageId)) {
+                seenSessionUsageIds.add(sessionUsageId);
+                messages.push({
+                  id: sessionUsageId,
+                  sessionId,
+                  harness: this.name,
+                  provider: source.provider,
+                  model,
+                  inputTokens: projectionUsage.inputTokens,
+                  outputTokens: projectionUsage.outputTokens,
+                  reasoningTokens: projectionUsage.reasoningTokens,
+                  cacheCreationTokens: projectionUsage.cacheCreationTokens,
+                  cacheReadTokens: projectionUsage.cacheReadTokens,
+                  cost: calculateCost(
+                    model,
+                    projectionUsage.inputTokens,
+                    projectionUsage.outputTokens,
+                    projectionUsage.cacheCreationTokens,
+                    projectionUsage.cacheReadTokens,
+                    'mistral-vibe',
+                  ),
+                  timestamp,
+                  date: dayjs(timestamp).format('YYYY-MM-DD'),
+                });
+              }
+            }
+            continue;
+          }
 
           for (const action of actions) {
             if (seenActionIds.has(action.actionId)) continue;

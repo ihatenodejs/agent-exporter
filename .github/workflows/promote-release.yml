@@ -33,9 +33,11 @@ permissions:
   contents: read
 
 concurrency:
-  # Shared with Release so promotions and releases serialize.
+  # Shared with Release so promotions and releases serialize and pending runs
+  # queue behind the active one instead of replacing it.
   group: release-publication
   cancel-in-progress: false
+  queue: max
 
 jobs:
   promote:

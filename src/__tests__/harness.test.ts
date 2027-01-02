@@ -1,3 +1,7 @@
+import {mkdirSync, mkdtempSync, rmSync} from 'fs';
+import {tmpdir} from 'os';
+import {join} from 'path';
+
 import {describe, expect, it} from 'bun:test';
 
 import {DatabaseManager} from '../database/manager';
@@ -24,20 +28,41 @@ const runCli = async (
   return {exitCode, stderr, stdout};
 };
 
-const runCliWithoutHarnesses = async (
+const buildNoHarnessEnvironment = (
+  inheritedOverrides: Record<string, string> = {},
+): NodeJS.ProcessEnv => ({
+  ...process.env,
+  ...inheritedOverrides,
+  PATH: '',
+  HOME: '/nonexistent',
+  USERPROFILE: '/nonexistent',
+  HOMEDRIVE: '/nonexistent',
+  HOMEPATH: '/nonexistent',
+  XDG_CONFIG_HOME: '/nonexistent',
+  XDG_DATA_HOME: '/nonexistent',
+  XDG_CACHE_HOME: '/nonexistent',
+  APPDATA: '/nonexistent',
+  LOCALAPPDATA: '/nonexistent',
+  PI_CONFIG_DIR: '',
+  PI_CODING_AGENT_DIR: '/nonexistent',
+  OMP_PROFILE: '',
+  PI_PROFILE: '',
+  VIBE_HOME: '',
+  T3_USERDATA_DIR: '',
+  T3CODE_HOME: '',
+  ANTIGRAVITY_APP_DATA_DIR: '',
+  ANTIGRAVITY_DATA_DIR: '',
+  GEMINI_HOME: '',
+  CODEX_HOME: '',
+});
+
+const runCliWithEnvironment = async (
+  env: NodeJS.ProcessEnv,
   ...arguments_: string[]
 ): Promise<{exitCode: number; stderr: string; stdout: string}> => {
   const child = Bun.spawn([process.execPath, 'src/cli.ts', ...arguments_], {
     cwd: process.cwd(),
-    env: {
-      ...process.env,
-      PATH: '',
-      HOME: '/nonexistent',
-      T3_USERDATA_DIR: '',
-      ANTIGRAVITY_APP_DATA_DIR: '',
-      GEMINI_HOME: '',
-      CODEX_HOME: '',
-    },
+    env,
     stderr: 'pipe',
     stdout: 'pipe',
   });
@@ -48,6 +73,20 @@ const runCliWithoutHarnesses = async (
   ]);
   return {exitCode, stderr, stdout};
 };
+
+const runCliWithoutHarnesses = (
+  ...arguments_: string[]
+): Promise<{exitCode: number; stderr: string; stdout: string}> =>
+  runCliWithEnvironment(buildNoHarnessEnvironment(), ...arguments_);
+
+const runCliWithoutHarnessesWithInheritedEnv = (
+  inheritedOverrides: Record<string, string>,
+  ...arguments_: string[]
+): Promise<{exitCode: number; stderr: string; stdout: string}> =>
+  runCliWithEnvironment(
+    buildNoHarnessEnvironment(inheritedOverrides),
+    ...arguments_,
+  );
 
 describe('harness CLI command', () => {
   it('shows harness guidance when invoked without arguments or with help', async () => {
@@ -142,6 +181,68 @@ describe('harness CLI command', () => {
       expect(sync.stderr.trim()).toBe(remediation);
       expect(sync.stdout).not.toContain('Syncing ccusage...');
     } finally {
+      await removeTemporaryDatabasePath(databasePath);
+    }
+  });
+
+  it('ignores an inherited VIBE_HOME override without harness warnings', async () => {
+    const databasePath = await createTemporaryDatabasePath();
+    const vibeHome = mkdtempSync(join(tmpdir(), 'agent-exporter-vibe-home-'));
+    try {
+      mkdirSync(join(vibeHome, 'logs', 'session', 'unified'), {
+        recursive: true,
+      });
+      const sync = await runCliWithoutHarnessesWithInheritedEnv(
+        {VIBE_HOME: vibeHome},
+        'sync',
+        '--provider',
+        'all',
+        '--db',
+        databasePath,
+      );
+
+      expect(sync.exitCode).toBe(0);
+      expect(sync.stdout).toContain('Syncing data from all...');
+      expect(sync.stderr).toBe('');
+    } finally {
+      rmSync(vibeHome, {recursive: true, force: true});
+      await removeTemporaryDatabasePath(databasePath);
+    }
+  });
+
+  it('ignores inherited Windows home overrides without harness warnings', async () => {
+    const databasePath = await createTemporaryDatabasePath();
+    const inheritedHome = mkdtempSync(
+      join(tmpdir(), 'agent-exporter-windows-home-'),
+    );
+    try {
+      mkdirSync(join(inheritedHome, '.vibe', 'logs', 'session', 'unified'), {
+        recursive: true,
+      });
+      mkdirSync(
+        join(inheritedHome, '.gemini', 'antigravity', 'conversations'),
+        {
+          recursive: true,
+        },
+      );
+      const sync = await runCliWithoutHarnessesWithInheritedEnv(
+        {
+          USERPROFILE: inheritedHome,
+          HOMEDRIVE: '',
+          HOMEPATH: inheritedHome,
+        },
+        'sync',
+        '--provider',
+        'all',
+        '--db',
+        databasePath,
+      );
+
+      expect(sync.exitCode).toBe(0);
+      expect(sync.stdout).toContain('Syncing data from all...');
+      expect(sync.stderr).toBe('');
+    } finally {
+      rmSync(inheritedHome, {recursive: true, force: true});
       await removeTemporaryDatabasePath(databasePath);
     }
   });

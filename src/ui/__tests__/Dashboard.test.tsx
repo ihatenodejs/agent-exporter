@@ -1,9 +1,11 @@
 import {Readable, Writable} from 'node:stream';
+import {setTimeout as delay} from 'node:timers/promises';
 
 import {describe, expect, it} from 'bun:test';
-import {render} from 'ink';
+import {render, Text} from 'ink';
 
 import {Dashboard} from '../Dashboard';
+import {useTerminalSize} from '../use-terminal-size';
 
 import type {
   AggregatedUsageRow,
@@ -652,6 +654,70 @@ describe('Dashboard charts', () => {
     expect(stdout.output).not.toContain('Terminal too small');
   });
 
+  it('ignores resize bursts that return to the current size and redraws on change', async () => {
+    class ResizableStream extends CaptureStream {
+      override columns: number;
+      override rows: number;
+
+      constructor(columns: number, rows: number) {
+        super(columns, rows);
+        this.columns = columns;
+        this.rows = rows;
+      }
+    }
+
+    const stdout = new ResizableStream(120, 42);
+    let settledCount = 0;
+    let renderCount = 0;
+    const Probe = (): ReactElement => {
+      renderCount += 1;
+      const size = useTerminalSize(20, () => {
+        settledCount += 1;
+      });
+      return <Text>{`${size.columns}x${size.rows}`}</Text>;
+    };
+
+    const instance = render(<Probe />, {
+      stdout: stdout as unknown as NodeJS.WriteStream,
+      stdin: new InputStream() as unknown as NodeJS.ReadStream,
+      interactive: false,
+      patchConsole: false,
+      debug: true,
+    });
+
+    await instance.waitUntilRenderFlush();
+    const initialRenderCount = renderCount;
+
+    stdout.columns = 90;
+    stdout.rows = 30;
+    stdout.emit('resize');
+    stdout.columns = 120;
+    stdout.rows = 42;
+    stdout.emit('resize');
+
+    await delay(80);
+    await instance.waitUntilRenderFlush();
+
+    expect(settledCount).toBe(0);
+    expect(renderCount).toBe(initialRenderCount);
+    expect(Bun.stripANSI(stdout.output)).toContain('120x42');
+
+    stdout.columns = 90;
+    stdout.rows = 30;
+    stdout.emit('resize');
+
+    await delay(80);
+    await instance.waitUntilRenderFlush();
+
+    expect(settledCount).toBe(1);
+    expect(renderCount).toBeGreaterThan(initialRenderCount);
+    expect(Bun.stripANSI(stdout.output)).toContain('90x30');
+
+    instance.unmount();
+    await instance.waitUntilExit();
+    instance.cleanup();
+  });
+
   it('switches tabs with Tab and picks them with number keys', async () => {
     const summary = createUsageSummary({
       providerRows: [createUsageRow('anthropic', 200, 2_000, 4)],
@@ -762,6 +828,28 @@ describe('Dashboard charts', () => {
     );
 
     expect(output).toContain('Project: alpha/app');
+  });
+
+  it('keeps the project filter visible in the compact header at 50 columns', async () => {
+    const summary = createUsageSummary({
+      providerRows: [createUsageRow('anthropic', 1, 100)],
+      modelRows: [createUsageRow('model-a', 1, 100)],
+    });
+
+    const output = await renderDashboard(
+      summary,
+      50,
+      20,
+      false,
+      null,
+      'alpha/app',
+    );
+    const lines = output.trimEnd().split('\n');
+
+    expect(output).toContain('Agent Exporter');
+    expect(output).toContain('Project: alpha/app');
+    expect(lines.length).toBeLessThanOrEqual(20);
+    expect(lines.every((line) => Bun.stringWidth(line) <= 50)).toBe(true);
   });
 
   it('places all 4 stat tables in a single row on wide terminals', async () => {
@@ -936,6 +1024,31 @@ describe('Dashboard projects layout', () => {
       Array.from({length: 8}, (_, index) => String(index + 1).padStart(2, '0')),
     );
     expect(narrowFrame).toContain('+16 more projects');
+  });
+
+  it('uses full-row project labels for hidden chart slices with colliding basenames', async () => {
+    const projectRows = Array.from({length: 12}, (_, index) => {
+      const rank = index + 1;
+      const projectPath =
+        rank === 1
+          ? '/work/alpha/app'
+          : rank === 9
+            ? '/work/beta/app'
+            : `/work/project-${String(rank).padStart(2, '0')}`;
+      return createUsageRow(projectPath, 13 - rank, 100 - rank, 1);
+    });
+    const [, frame] = await renderDashboardWithInput(
+      createUsageSummary({projectRows}),
+      112,
+      22,
+      ['2'],
+    );
+
+    expect(frame).toContain('alpha/app');
+    expect(frame).toContain('beta/app');
+    expect(frame).not.toContain('/work/');
+    expect(frame).toContain('Other (3)');
+    expect(frame).toContain('+4 more projects');
   });
 
   it('ellipsizes a wide project label at 50x20 and keeps metrics intact', async () => {

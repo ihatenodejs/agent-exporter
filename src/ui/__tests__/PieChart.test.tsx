@@ -1,7 +1,13 @@
 import {Writable} from 'node:stream';
 
 import {describe, expect, it} from 'bun:test';
-import {render, renderToString} from 'ink';
+import chalk from 'chalk';
+import {
+  render,
+  renderToString,
+  type Instance,
+  type RenderToStringOptions,
+} from 'ink';
 
 import {resolvePieRasterMode} from '../pie-raster-mode';
 import {getPieSextantGlyph} from '../pie-sextants';
@@ -9,8 +15,20 @@ import {PieChart} from '../PieChart';
 
 import type {PieRasterMode} from '../pie-raster-mode';
 import type {PieChartSlice} from '../PieChart';
+import type {ReactElement} from 'react';
 
-const hasTrueColor = Number(process.env.FORCE_COLOR) >= 3;
+const renderWithTrueColor = (
+  element: ReactElement,
+  options?: RenderToStringOptions,
+): string => {
+  const originalLevel = chalk.level;
+  chalk.level = 3;
+  try {
+    return renderToString(element, options);
+  } finally {
+    chalk.level = originalLevel;
+  }
+};
 
 class CaptureStream extends Writable {
   columns = 120;
@@ -56,7 +74,7 @@ const detailedPieSlices: readonly PieChartSlice[] = [
 
 describe('PieChart', () => {
   it('preserves custom colors and generates distinct colors for other slices', () => {
-    const output = renderToString(
+    const output = renderWithTrueColor(
       <PieChart
         width={80}
         slices={[
@@ -69,12 +87,6 @@ describe('PieChart', () => {
       {columns: 80},
     );
     const colors = getChipColors(output);
-    if (!hasTrueColor) {
-      expect(Bun.stripANSI(output)).toContain('■ Custom');
-      expect(Bun.stripANSI(output)).toContain('■ Generated A');
-      expect(Bun.stripANSI(output)).toContain('■ Generated B');
-      return;
-    }
 
     expect(output).toContain('\u001B[38;2;17;34;51m■');
     expect(colors).toHaveLength(3);
@@ -106,7 +118,7 @@ describe('PieChart', () => {
   });
 
   it('renders bold labels followed by unbolded percentages', () => {
-    const output = renderToString(
+    const output = renderWithTrueColor(
       <PieChart
         width={60}
         slices={[
@@ -118,11 +130,6 @@ describe('PieChart', () => {
       />,
       {columns: 60},
     );
-    if (!hasTrueColor) {
-      expect(Bun.stripANSI(output)).toContain('Alpha 75%');
-      expect(Bun.stripANSI(output)).toContain('Beta 25%');
-      return;
-    }
 
     expect(output).toContain('\u001B[1mAlpha\u001B[22m 75%');
     expect(output).toContain('\u001B[1mBeta\u001B[22m 25%');
@@ -177,57 +184,64 @@ describe('PieChart', () => {
   });
 
   it('retains generated colors by identity across value and order changes', async () => {
+    const originalLevel = chalk.level;
+    chalk.level = 3;
     const stdout = new CaptureStream();
     const firstSlices: PieChartSlice[] = [
       {id: 'alpha-id', label: 'Alpha', value: 75},
       {id: 'beta-id', label: 'Beta', value: 25},
     ];
-    const instance = render(
-      <PieChart
-        width={60}
-        slices={firstSlices}
-        showLegend
-      />,
-      {
-        stdout: stdout as unknown as NodeJS.WriteStream,
-        interactive: false,
-        patchConsole: false,
-        debug: true,
-      },
-    );
-    await instance.waitUntilRenderFlush();
-    const firstOutput = stdout.output;
-    const firstAlpha = getColorByLabel(firstOutput, 'Alpha');
-    const firstBeta = getColorByLabel(firstOutput, 'Beta');
+    let instance: Instance | undefined;
 
-    instance.rerender(
-      <PieChart
-        width={60}
-        slices={[
-          {id: 'beta-id', label: 'Beta', value: 80},
-          {id: 'alpha-id', label: 'Alpha', value: 20},
-        ]}
-        showLegend
-      />,
-    );
-    await instance.waitUntilRenderFlush();
-    const secondOutput = stdout.output.slice(firstOutput.length);
-    instance.unmount();
-    await instance.waitUntilExit();
-    instance.cleanup();
+    try {
+      instance = render(
+        <PieChart
+          width={60}
+          slices={firstSlices}
+          showLegend
+        />,
+        {
+          stdout: stdout as unknown as NodeJS.WriteStream,
+          interactive: false,
+          patchConsole: false,
+          debug: true,
+        },
+      );
+      await instance.waitUntilRenderFlush();
+      const firstOutput = stdout.output;
+      const firstAlpha = getColorByLabel(firstOutput, 'Alpha');
+      const firstBeta = getColorByLabel(firstOutput, 'Beta');
 
-    if (!hasTrueColor) {
       expect(Bun.stripANSI(firstOutput)).toContain('■ Alpha');
       expect(Bun.stripANSI(firstOutput)).toContain('■ Beta');
+      expect(firstAlpha).toBeDefined();
+      expect(firstBeta).toBeDefined();
+
+      instance.rerender(
+        <PieChart
+          width={60}
+          slices={[
+            {id: 'beta-id', label: 'Beta', value: 80},
+            {id: 'alpha-id', label: 'Alpha', value: 20},
+          ]}
+          showLegend
+        />,
+      );
+      await instance.waitUntilRenderFlush();
+      const secondOutput = stdout.output.slice(firstOutput.length);
+
       expect(Bun.stripANSI(secondOutput)).toContain('■ Alpha');
       expect(Bun.stripANSI(secondOutput)).toContain('■ Beta');
-      return;
+      expect(getColorByLabel(secondOutput, 'Alpha')).toBe(firstAlpha);
+      expect(getColorByLabel(secondOutput, 'Beta')).toBe(firstBeta);
+    } finally {
+      if (instance) {
+        instance.unmount();
+        await instance.waitUntilExit();
+        instance.cleanup();
+      }
+      chalk.level = originalLevel;
     }
-
-    expect(firstAlpha).toBeDefined();
-    expect(firstBeta).toBeDefined();
-    expect(getColorByLabel(secondOutput, 'Alpha')).toBe(firstAlpha);
-    expect(getColorByLabel(secondOutput, 'Beta')).toBe(firstBeta);
   });
 
   it('contains long labels below and above the side-layout threshold', () => {
@@ -309,6 +323,68 @@ describe('PieChart', () => {
       legendLines.some((line) => line.includes('1.4M') && line.includes('Al')),
     ).toBe(true);
     expect(lines.some((line) => line.includes('…'))).toBe(true);
+  });
+
+  it('keeps colliding fitted project labels distinct at 48 columns', () => {
+    const output = renderToString(
+      <PieChart
+        width={48}
+        title="Projects"
+        slices={[
+          {
+            id: 'integration-eu',
+            label: 'customer-platform-integration-eu',
+            value: 60,
+          },
+          {
+            id: 'integration-us',
+            label: 'customer-platform-integration-us',
+            value: 40,
+          },
+        ]}
+        showLegend
+        showPercentages
+        fitLegend
+      />,
+      {columns: 48},
+    );
+    const visible = Bun.stripANSI(output);
+    const lines = visible.split('\n');
+    const legendLines = lines.filter((line) => line.includes('■'));
+    const legendLabels = legendLines.map(
+      (line) => /■ (.+?) (?:60|40)%/u.exec(line)?.[1] ?? '',
+    );
+
+    expect(lines.every((line) => Bun.stringWidth(line) <= 48)).toBe(true);
+    expect(legendLines).toHaveLength(2);
+    expect(legendLabels.every((label) => label.length > 0)).toBe(true);
+    expect(new Set(legendLabels).size).toBe(2);
+    expect(legendLabels.every((label) => label.includes('customer'))).toBe(
+      true,
+    );
+  });
+
+  it('includes the legend title width in the right-legend layout budget', () => {
+    for (const fitLegend of [false, true] as const) {
+      const output = renderToString(
+        <PieChart
+          width={25}
+          title="Costs today"
+          slices={[{label: 'A', value: 1}]}
+          showLegend
+          fitLegend={fitLegend}
+        />,
+        {columns: 25},
+      );
+      const visible = Bun.stripANSI(output);
+      const lines = visible.split('\n');
+
+      expect(visible).toContain('Costs today');
+      expect(visible).toContain('■ A');
+      expect(lines[0]?.trim()).toBe('Costs today');
+      expect(lines.some((line) => line.trim() === '■ A')).toBe(true);
+      expect(lines.every((line) => Bun.stringWidth(line) <= 25)).toBe(true);
+    }
   });
 
   it('left-aligns title and chart content when align is left', () => {
@@ -445,7 +521,7 @@ describe('PieChart', () => {
   });
 
   it('paints every slice color into the octant raster', () => {
-    const output = renderToString(
+    const output = renderWithTrueColor(
       <PieChart
         width={16}
         slices={detailedPieSlices}
@@ -457,9 +533,6 @@ describe('PieChart', () => {
 
     expect(visible.split('\n')).toHaveLength(8);
     expect(visible).not.toContain('■');
-    if (!hasTrueColor) {
-      return;
-    }
 
     for (const rgb of ['255;51;153', '153;238;51', '68;51;221']) {
       expect(output).toMatch(new RegExp(`(?:38|48);2;${rgb}m`));
@@ -467,7 +540,7 @@ describe('PieChart', () => {
   });
 
   it('paints every slice color into the sextant raster', () => {
-    const output = renderToString(
+    const output = renderWithTrueColor(
       <PieChart
         width={16}
         slices={[
@@ -483,9 +556,6 @@ describe('PieChart', () => {
 
     expect(visible.split('\n')).toHaveLength(8);
     expect(visible).not.toContain('■');
-    if (!hasTrueColor) {
-      return;
-    }
 
     for (const rgb of ['255;51;153', '153;238;51', '68;51;221']) {
       expect(output).toMatch(new RegExp(`(?:38|48);2;${rgb}m`));
@@ -706,6 +776,24 @@ describe('resolvePieRasterMode', () => {
         TERM: 'tmux',
         TERM_PROGRAM: 'ghostty',
         TERM_PROGRAM_VERSION: '1.2.0',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'keeps half-block mode for dotted TERM=screen.xterm-256color',
+      env: {
+        TERM: 'screen.xterm-256color',
+        TERM_PROGRAM: 'ghostty',
+        TERM_PROGRAM_VERSION: '1.2.0',
+      },
+      expected: 'half-block',
+    },
+    {
+      label: 'keeps half-block mode for dotted TERM=tmux.xterm-256color',
+      env: {
+        TERM: 'tmux.xterm-256color',
+        TERM_PROGRAM: 'tern',
+        TERM_PROGRAM_VERSION: '0.9.61',
       },
       expected: 'half-block',
     },

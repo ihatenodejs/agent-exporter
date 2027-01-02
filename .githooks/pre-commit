@@ -13,14 +13,22 @@ fail() {
   exit 1
 }
 
-if [ "${AGENT_EXPORTER_SKIP_HOOKS:-}" = "1" ] ||
-  [ "${AGENT_EXPORTER_SKIP_HOOKS:-}" = "true" ]; then
-  printf 'pre-commit: skipped (AGENT_EXPORTER_SKIP_HOOKS)\n'
-  exit 0
-fi
+to_lower_trimmed() {
+  printf '%s' "$1" | tr '[:upper:]' '[:lower:]' |
+    sed 's/^[[:space:]]*//; s/[[:space:]]*$//'
+}
 
-case "${CI:-}" in
-  1 | true)
+skip_value=$(to_lower_trimmed "${AGENT_EXPORTER_SKIP_HOOKS:-}")
+case "$skip_value" in
+  1 | true | yes)
+    printf 'pre-commit: skipped (AGENT_EXPORTER_SKIP_HOOKS)\n'
+    exit 0
+    ;;
+esac
+
+ci_value=$(to_lower_trimmed "${CI:-}")
+case "$ci_value" in
+  1 | true | yes)
     printf 'pre-commit: skipped (CI)\n'
     exit 0
     ;;
@@ -38,12 +46,55 @@ if [ -z "$staged" ]; then
 fi
 
 size_limit=524288
-prettier_targets=''
-eslint_targets=''
+can_run_tools=false
+if [ -f package.json ] && command -v bun >/dev/null 2>&1; then
+  can_run_tools=true
+fi
+
+temp_dir=''
+cleanup() {
+  if [ -n "${temp_dir:-}" ]; then
+    rm -rf "$temp_dir"
+  fi
+}
+trap cleanup 0
+trap 'exit 1' HUP INT TERM
+
+check_prettier() {
+  pre_commit_file=$1
+  if [ -z "$temp_dir" ]; then
+    pre_commit_temp_root=${TMPDIR:-/tmp}
+    pre_commit_temp_root=${pre_commit_temp_root%/}
+    temp_dir=$(mktemp -d "$pre_commit_temp_root/agent-exporter-pre-commit.XXXXXX") ||
+      fail "unable to create temporary directory for formatting checks"
+  fi
+  staged_blob="$temp_dir/staged"
+  formatted_blob="$temp_dir/formatted"
+  prettier_error="$temp_dir/prettier-error"
+  if ! git show ":$pre_commit_file" > "$staged_blob" 2>/dev/null; then
+    fail "cannot read staged content of $pre_commit_file"
+  fi
+  if ! bun x prettier --stdin-filepath "$pre_commit_file" \
+    < "$staged_blob" > "$formatted_blob" 2> "$prettier_error"; then
+    cat "$prettier_error" >&2
+    fail "formatting issues in staged file (run: bun run format): $pre_commit_file"
+  fi
+  if ! cmp -s "$staged_blob" "$formatted_blob"; then
+    fail "formatting issues in staged file (run: bun run format): $pre_commit_file"
+  fi
+}
+
+check_eslint() {
+  pre_commit_file=$1
+  if ! git show ":$pre_commit_file" 2>/dev/null |
+    bun x eslint --stdin --stdin-filename "$pre_commit_file" --max-warnings=0; then
+    fail "lint issues in staged file (run: bun run lint:fix): $pre_commit_file"
+  fi
+}
 
 while IFS= read -r file; do
   [ -n "$file" ] || continue
-  [ -f "$file" ] || continue
+  git cat-file -e ":$file" 2>/dev/null || continue
 
   size=$(git cat-file -s ":$file" 2>/dev/null || printf '0')
   if [ "${size:-0}" -gt "$size_limit" ]; then
@@ -54,38 +105,25 @@ while IFS= read -r file; do
     fail "unresolved merge conflict marker in $file"
   fi
 
-  if git show ":$file" 2>/dev/null | grep -qE 'PRIVATE KEY-----'; then
+  if git show ":$file" 2>/dev/null | grep -v 'audit:allow-secret' |
+    grep -qE -e '-{5}BEGIN( [A-Z0-9]+)* PRIVATE KEY-{5}'; then
     fail "possible private key material in $file"
   fi
 
-  case "$file" in
-    *.ts | *.tsx | *.js | *.jsx | *.mjs | *.cjs | *.json | *.yml | *.yaml | *.md)
-      prettier_targets="$prettier_targets $file"
-      ;;
-  esac
-  case "$file" in
-    *.ts | *.tsx | *.js | *.jsx | *.mjs | *.cjs)
-      eslint_targets="$eslint_targets $file"
-      ;;
-  esac
+  if [ "$can_run_tools" = true ]; then
+    case "$file" in
+      *.ts | *.tsx | *.js | *.jsx | *.mjs | *.cjs | *.json | *.yml | *.yaml | *.md)
+        check_prettier "$file"
+        ;;
+    esac
+    case "$file" in
+      *.ts | *.tsx | *.js | *.jsx | *.mjs | *.cjs)
+        check_eslint "$file"
+        ;;
+    esac
+  fi
 done <<EOF
 $staged
 EOF
-
-if [ ! -f package.json ] || ! command -v bun >/dev/null 2>&1; then
-  exit 0
-fi
-
-# The target lists are intentionally unquoted so the shell splits them into
-# arguments; repository paths never contain whitespace.
-if [ -n "$prettier_targets" ]; then
-  bun x prettier --check $prettier_targets ||
-    fail "formatting issues in staged files (run: bun run format)"
-fi
-
-if [ -n "$eslint_targets" ]; then
-  bun x eslint --max-warnings=0 $eslint_targets ||
-    fail "lint issues in staged files (run: bun run lint:fix)"
-fi
 
 exit 0

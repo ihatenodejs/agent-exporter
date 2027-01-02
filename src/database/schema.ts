@@ -1,9 +1,8 @@
 import {Database} from 'bun:sqlite';
 
-export function initializeDatabase(dbPath: string): Database {
-  const db = new Database(dbPath);
+const BUSY_TIMEOUT_MS = 5000;
 
-  db.run(`
+const SCHEMA_SQL = `
     CREATE TABLE IF NOT EXISTS messages (
       id TEXT PRIMARY KEY,
       session_id TEXT NOT NULL,
@@ -53,23 +52,45 @@ export function initializeDatabase(dbPath: string): Database {
       id INTEGER PRIMARY KEY CHECK (id = 1),
       last_sync_timestamp INTEGER NOT NULL
     );
-  `);
+`;
 
-  const messageColumns = db.prepare('PRAGMA table_info(messages)').all() as {
-    name: string;
-  }[];
-  if (!messageColumns.some((column) => column.name === 'harness')) {
-    db.run('ALTER TABLE messages ADD COLUMN harness TEXT');
-  }
-  db.run(
-    'CREATE INDEX IF NOT EXISTS idx_messages_harness ON messages(harness)',
-  );
-  if (!messageColumns.some((column) => column.name === 'project')) {
-    db.run('ALTER TABLE messages ADD COLUMN project TEXT');
-  }
-  db.run(
-    'CREATE INDEX IF NOT EXISTS idx_messages_project ON messages(project)',
-  );
+export function initializeDatabase(dbPath: string): Database {
+  const db = new Database(dbPath);
 
-  return db;
+  try {
+    db.run(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+    db.run('BEGIN IMMEDIATE');
+    try {
+      db.run(SCHEMA_SQL);
+      const messageColumns = db
+        .prepare('PRAGMA table_info(messages)')
+        .all() as {
+        name: string;
+      }[];
+      if (!messageColumns.some((column) => column.name === 'harness')) {
+        db.run('ALTER TABLE messages ADD COLUMN harness TEXT');
+      }
+      if (!messageColumns.some((column) => column.name === 'project')) {
+        db.run('ALTER TABLE messages ADD COLUMN project TEXT');
+      }
+      db.run(
+        'CREATE INDEX IF NOT EXISTS idx_messages_harness ON messages(harness)',
+      );
+      db.run(
+        'CREATE INDEX IF NOT EXISTS idx_messages_project ON messages(project)',
+      );
+      db.run('COMMIT');
+    } catch (error) {
+      try {
+        db.run('ROLLBACK');
+      } catch {
+        // SQLite may already have rolled back a failed transaction.
+      }
+      throw error;
+    }
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
 }
