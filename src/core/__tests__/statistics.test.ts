@@ -113,7 +113,7 @@ describe('computeUsageSummary', () => {
 
     expect(summary.providerRows).toHaveLength(2);
     expect(summary.providerRows[0]).toMatchObject({
-      name: 'codex',
+      name: 'openai',
       messageCount: 3,
       inputTokens: 210,
       outputTokens: 120,
@@ -142,6 +142,70 @@ describe('computeUsageSummary', () => {
     });
     expect(summary.harnessRows).toEqual([]);
     expect(summary.projectRows).toEqual([]);
+  });
+
+  it('keeps Oh My Pi OpenAI usage separate from Codex usage', () => {
+    const messages: UnifiedMessage[] = [
+      {
+        id: 'omp-openai-1',
+        sessionId: 's1',
+        harness: 'oh-my-pi',
+        provider: 'openai',
+        model: 'gpt-5',
+        inputTokens: 1000,
+        outputTokens: 100,
+        reasoningTokens: 0,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 0,
+        cost: 0.4,
+        timestamp: Date.UTC(2026, 11, 10),
+        date: '2026-12-10',
+      },
+      {
+        id: 'codex-1',
+        sessionId: 's2',
+        harness: 'codex',
+        provider: 'codex',
+        model: 'gpt-5-codex',
+        inputTokens: 2000,
+        outputTokens: 200,
+        reasoningTokens: 0,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 0,
+        cost: 1.2,
+        timestamp: Date.UTC(2026, 11, 10),
+        date: '2026-12-10',
+      },
+    ];
+
+    const summary = computeUsageSummary(messages, []);
+
+    expect(summary.providerRows.map((row) => row.name)).toEqual([
+      'codex',
+      'openai',
+    ]);
+    expect(summary.providerRows[0]).toMatchObject({
+      name: 'codex',
+      messageCount: 1,
+      totalTokens: 2200,
+      totalCost: 1.2,
+    });
+    expect(summary.providerRows[1]).toMatchObject({
+      name: 'openai',
+      messageCount: 1,
+      totalTokens: 1100,
+      totalCost: 0.4,
+    });
+    expect(
+      summary.harnessRows
+        .find((row) => row.name === 'oh-my-pi')
+        ?.providers.map((row) => row.name),
+    ).toEqual(['openai']);
+    expect(
+      summary.harnessRows
+        .find((row) => row.name === 'codex')
+        ?.providers.map((row) => row.name),
+    ).toEqual(['codex']);
   });
 
   it('aggregates harness totals and per-harness provider breakdowns', () => {
@@ -257,7 +321,7 @@ describe('computeUsageSummary', () => {
         id: 'ag-3',
         sessionId: 's3',
         harness: 'antigravity',
-        provider: 'Antigravity (goomsha123@gmail.com)',
+        provider: 'Antigravity (account@example.com)',
         model: 'gemini-4-hydrogen',
         inputTokens: 50,
         outputTokens: 25,
@@ -268,20 +332,42 @@ describe('computeUsageSummary', () => {
         timestamp: Date.UTC(2026, 11, 4),
         date: '2026-12-04',
       },
+      {
+        id: 'ag-4',
+        sessionId: 's4',
+        harness: 'antigravity',
+        provider: 'antigravity',
+        model: 'gemini-3.8-flash',
+        inputTokens: 50,
+        outputTokens: 25,
+        reasoningTokens: 0,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 0,
+        cost: 0.25,
+        timestamp: Date.UTC(2026, 11, 5),
+        date: '2026-12-05',
+      },
     ];
 
     const summary = computeUsageSummary(messages, []);
 
     expect(summary.providerRows.map((p) => p.name)).toEqual([
       'Antigravity (Local)',
-      'Antigravity (goomsha123@gmail.com)',
+      'Antigravity (account@example.com)',
     ]);
     expect(summary.providerRows[0]).toMatchObject({
       name: 'Antigravity (Local)',
-      messageCount: 2,
-      totalTokens: 450,
-      totalCost: 1.5,
-      activeDays: 2,
+      messageCount: 3,
+      totalTokens: 525,
+      totalCost: 1.75,
+      activeDays: 3,
+    });
+    expect(summary.providerRows[1]).toMatchObject({
+      name: 'Antigravity (account@example.com)',
+      messageCount: 1,
+      totalTokens: 75,
+      totalCost: 0.25,
+      activeDays: 1,
     });
   });
 
@@ -371,7 +457,7 @@ describe('computeUsageSummary', () => {
         harness: 'oh-my-pi',
         provider: 'opencode-go',
         model: 'deepseek-v4.1-flash',
-        project: '  /repo/alpha  ',
+        project: '/repo/alpha',
         inputTokens: 50,
         outputTokens: 25,
         reasoningTokens: 0,
@@ -422,6 +508,78 @@ describe('computeUsageSummary', () => {
       totalTokens: 60,
       totalCost: 0.1,
       activeDays: 1,
+    });
+  });
+
+  it('groups projects by exact stored path and ignores only blank paths', () => {
+    const messages: UnifiedMessage[] = [
+      {
+        id: 'space-1',
+        sessionId: 's1',
+        harness: 'oh-my-pi',
+        provider: 'opencode-go',
+        model: 'm1',
+        project: '/work/alpha',
+        inputTokens: 100,
+        outputTokens: 50,
+        reasoningTokens: 0,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 0,
+        cost: 0.5,
+        timestamp: Date.UTC(2026, 11, 6),
+        date: '2026-12-06',
+      },
+      {
+        id: 'space-2',
+        sessionId: 's2',
+        harness: 'oh-my-pi',
+        provider: 'opencode-go',
+        model: 'm1',
+        project: '/work/alpha ',
+        inputTokens: 30,
+        outputTokens: 20,
+        reasoningTokens: 0,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 0,
+        cost: 0.25,
+        timestamp: Date.UTC(2026, 11, 6),
+        date: '2026-12-06',
+      },
+      {
+        id: 'space-3',
+        sessionId: 's3',
+        harness: 'oh-my-pi',
+        provider: 'opencode-go',
+        model: 'm1',
+        project: '   ',
+        inputTokens: 10,
+        outputTokens: 5,
+        reasoningTokens: 0,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 0,
+        cost: 0.1,
+        timestamp: Date.UTC(2026, 11, 6),
+        date: '2026-12-06',
+      },
+    ];
+
+    const summary = computeUsageSummary(messages, []);
+
+    expect(summary.projectRows.map((row) => row.name)).toEqual([
+      '/work/alpha',
+      '/work/alpha ',
+    ]);
+    expect(summary.projectRows[0]).toMatchObject({
+      name: '/work/alpha',
+      messageCount: 1,
+      totalTokens: 150,
+      totalCost: 0.5,
+    });
+    expect(summary.projectRows[1]).toMatchObject({
+      name: '/work/alpha ',
+      messageCount: 1,
+      totalTokens: 50,
+      totalCost: 0.25,
     });
   });
 

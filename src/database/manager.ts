@@ -49,6 +49,15 @@ interface ModelPricingRow {
   updated_at: number;
 }
 
+const normalizeOptionalMetadata = (
+  value: string | undefined | null,
+): string | null => {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  return value.trim().length > 0 ? value : null;
+};
+
 export class DatabaseManager {
   private readonly db: Database;
 
@@ -58,18 +67,32 @@ export class DatabaseManager {
 
   insertMessage(message: UnifiedMessage): void {
     const stmt = this.db.prepare(`
-      INSERT OR REPLACE INTO messages (
+      INSERT INTO messages (
         id, session_id, harness, project, provider, model, input_tokens,
         output_tokens, reasoning_tokens, cache_creation_tokens,
         cache_read_tokens, cost, timestamp, date
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        session_id = excluded.session_id,
+        harness = COALESCE(excluded.harness, messages.harness),
+        project = COALESCE(excluded.project, messages.project),
+        provider = excluded.provider,
+        model = excluded.model,
+        input_tokens = excluded.input_tokens,
+        output_tokens = excluded.output_tokens,
+        reasoning_tokens = excluded.reasoning_tokens,
+        cache_creation_tokens = excluded.cache_creation_tokens,
+        cache_read_tokens = excluded.cache_read_tokens,
+        cost = excluded.cost,
+        timestamp = excluded.timestamp,
+        date = excluded.date
     `);
 
     stmt.run(
       message.id,
       message.sessionId,
-      message.harness ?? null,
-      message.project ?? null,
+      normalizeOptionalMetadata(message.harness),
+      normalizeOptionalMetadata(message.project),
       message.provider,
       message.model,
       message.inputTokens,

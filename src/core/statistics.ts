@@ -5,7 +5,6 @@ import {generateCCUsageExport} from './aggregator';
 import type {CCUsageExport, DailyUsage, UnifiedMessage} from './types';
 
 const PROVIDER_ALIASES = new Map<string, string>([
-  ['openai', 'codex'],
   ['google-antigravity', LOCAL_ANTIGRAVITY_PROVIDER],
   ['antigravity', LOCAL_ANTIGRAVITY_PROVIDER],
   ['mistral', MISTRAL_VIBE_PROVIDER],
@@ -153,12 +152,12 @@ export function computeUsageSummary(
     const providerName = getCanonicalProviderName(message.provider);
     const modelName = message.model;
     const harnessName = message.harness?.trim();
-    const projectName = message.project?.trim();
+    const projectName = message.project;
 
     trackMessageInMap(providerMap, providerDayTracker, providerName, message);
     trackMessageInMap(modelMap, modelDayTracker, modelName, message);
 
-    if (projectName) {
+    if (projectName && projectName.trim().length > 0) {
       trackMessageInMap(projectMap, projectDayTracker, projectName, message);
     }
 

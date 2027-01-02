@@ -7,7 +7,7 @@ import {
   writeFileSync,
 } from 'fs';
 import {tmpdir} from 'os';
-import {join} from 'path';
+import {join, resolve} from 'path';
 
 import {afterEach, describe, expect, it} from 'bun:test';
 
@@ -15,6 +15,7 @@ import {
   createProjectResolver,
   formatProjectLabels,
   matchesProjectFilter,
+  resolveProjectFilterInput,
 } from '../project-utils';
 
 const temporaryDirectories: string[] = [];
@@ -79,6 +80,32 @@ describe('createProjectResolver', () => {
     expect(resolver.resolve(nested)).toBe(join(realRoot, 'main'));
   });
 
+  it('shares one project identity across a bare repository and its linked worktree', () => {
+    const root = createTemporaryRoot();
+    const realRoot = realpathSync(root);
+    const bareRepo = join(root, 'project.git');
+    const worktreeGitDir = join(bareRepo, 'worktrees', 'feature');
+    const worktree = join(root, 'checkout');
+    const nested = join(worktree, 'src', 'nested');
+    mkdirSync(worktreeGitDir, {recursive: true});
+    mkdirSync(join(bareRepo, 'objects'), {recursive: true});
+    mkdirSync(nested, {recursive: true});
+    writeFileSync(join(bareRepo, 'HEAD'), 'ref: refs/heads/main\n', 'utf8');
+    writeFileSync(join(worktreeGitDir, 'commondir'), '../..\n', 'utf8');
+    writeFileSync(
+      join(worktree, '.git'),
+      `gitdir: ${worktreeGitDir}\n`,
+      'utf8',
+    );
+
+    const resolver = createProjectResolver({homeDir: join(root, 'home')});
+    const expected = join(realRoot, 'project.git');
+
+    expect(resolver.resolve(nested)).toBe(expected);
+    expect(resolver.resolve(worktree)).toBe(expected);
+    expect(resolver.resolve(bareRepo)).toBe(expected);
+  });
+
   it('returns the directory when a .git file has no commondir', () => {
     const root = createTemporaryRoot();
     const realRoot = realpathSync(root);
@@ -115,6 +142,18 @@ describe('createProjectResolver', () => {
     const resolver = createProjectResolver();
 
     expect(resolver.resolve(`${missing}/`)).toBe(missing);
+  });
+
+  it('resolves a deleted session subdirectory to its surviving repository root', () => {
+    const root = createTemporaryRoot();
+    const realRoot = realpathSync(root);
+    const repo = join(root, 'repo');
+    const deletedNested = join(repo, 'subdir', 'gone');
+    mkdirSync(join(repo, '.git'), {recursive: true});
+
+    const resolver = createProjectResolver({homeDir: join(root, 'home')});
+
+    expect(resolver.resolve(deletedNested)).toBe(join(realRoot, 'repo'));
   });
 
   it('caches resolved values for repeated inputs', () => {
@@ -246,5 +285,62 @@ describe('matchesProjectFilter', () => {
     expect(matchesProjectFilter('/work/my_project', 'my_%')).toBe(false);
     expect(matchesProjectFilter('/work/my_project', 'myXproject')).toBe(false);
     expect(matchesProjectFilter('/work/repoXone', 'repo_one')).toBe(false);
+  });
+
+  it('applies platform-aware backslash semantics for path filters', () => {
+    if (process.platform === 'win32') {
+      expect(
+        matchesProjectFilter('C:\\work\\team\\app', 'C:/work/team/app'),
+      ).toBe(true);
+      expect(matchesProjectFilter('C:\\work\\team\\app', 'team\\app')).toBe(
+        true,
+      );
+      return;
+    }
+
+    expect(matchesProjectFilter('/work/team\\app', '/work/team/app')).toBe(
+      false,
+    );
+    expect(matchesProjectFilter('/work/team/app', '/work/team/app')).toBe(true);
+    expect(matchesProjectFilter('/work/team\\app', '/work/team\\app')).toBe(
+      true,
+    );
+    expect(matchesProjectFilter('/work/team/app', '/work/team\\app')).toBe(
+      true,
+    );
+    expect(matchesProjectFilter('/work/team\\app', 'app')).toBe(false);
+    expect(matchesProjectFilter('/work/alpha/app', 'alpha\\app')).toBe(true);
+    expect(matchesProjectFilter('/work/alpha\\app', 'alpha\\app')).toBe(true);
+  });
+});
+
+describe('resolveProjectFilterInput', () => {
+  it('resolves explicit relative filter syntax against cwd', () => {
+    const root = process.platform === 'win32' ? 'C:\\' : '/';
+    const cwd = resolve(root, 'work', 'app');
+    const parent = resolve(cwd, '..');
+
+    expect(resolveProjectFilterInput('.', cwd)).toBe(cwd);
+    expect(resolveProjectFilterInput('..', cwd)).toBe(parent);
+    expect(resolveProjectFilterInput('./packages/api', cwd)).toBe(
+      join(cwd, 'packages', 'api'),
+    );
+    expect(resolveProjectFilterInput('../shared', cwd)).toBe(
+      join(parent, 'shared'),
+    );
+  });
+
+  it('keeps plain names and suffix filters unchanged and rejects blank input', () => {
+    const root = process.platform === 'win32' ? 'C:\\' : '/';
+    const cwd = resolve(root, 'work', 'app');
+    const absoluteApp = join(resolve(cwd, '..'), 'alpha', 'app');
+
+    expect(resolveProjectFilterInput('app', cwd)).toBe('app');
+    expect(resolveProjectFilterInput('alpha/app', cwd)).toBe('alpha/app');
+    expect(resolveProjectFilterInput(absoluteApp, cwd)).toBe(absoluteApp);
+    expect(resolveProjectFilterInput('', cwd)).toBeUndefined();
+    expect(resolveProjectFilterInput('   ', cwd)).toBeUndefined();
+    expect(resolveProjectFilterInput(undefined, cwd)).toBeUndefined();
+    expect(resolveProjectFilterInput(null, cwd)).toBeUndefined();
   });
 });

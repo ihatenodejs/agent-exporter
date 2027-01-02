@@ -702,3 +702,166 @@ describe('DatabaseManager project filtering', () => {
     }
   });
 });
+
+describe('DatabaseManager metadata retention on upsert', () => {
+  it('retains stored project and harness when re-inserted rows omit them', async () => {
+    const databasePath = await createTemporaryDatabasePath();
+    const db = initializeDatabase(databasePath);
+    const manager = new DatabaseManager(db);
+
+    try {
+      manager.insertMessage(
+        createTestMessage({
+          id: 'msg-upsert-omit',
+          sessionId: 'session-initial',
+          harness: 'oh-my-pi',
+          project: '/work/app',
+          outputTokens: 100,
+          cost: 0.1,
+          timestamp: 100,
+          date: '2026-04-12',
+        }),
+      );
+
+      manager.insertMessage(
+        createTestMessage({
+          id: 'msg-upsert-omit',
+          sessionId: 'session-updated',
+          provider: 'updated-provider',
+          model: 'updated-model',
+          inputTokens: 200,
+          outputTokens: 500,
+          cost: 0.95,
+          timestamp: 200,
+          date: '2026-04-13',
+        }),
+      );
+
+      const rows = manager.getMessagesByDateRange('0001-01-01', '9999-12-31');
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        id: 'msg-upsert-omit',
+        sessionId: 'session-updated',
+        harness: 'oh-my-pi',
+        project: '/work/app',
+        provider: 'updated-provider',
+        model: 'updated-model',
+        inputTokens: 200,
+        outputTokens: 500,
+        cost: 0.95,
+        timestamp: 200,
+        date: '2026-04-13',
+      });
+    } finally {
+      manager.close();
+      await removeTemporaryDatabasePath(databasePath);
+    }
+  });
+
+  it('treats empty, blank, and null project metadata as missing on re-insert', async () => {
+    const databasePath = await createTemporaryDatabasePath();
+    const db = initializeDatabase(databasePath);
+    const manager = new DatabaseManager(db);
+
+    try {
+      manager.insertMessage(
+        createTestMessage({
+          id: 'msg-upsert-empty',
+          harness: 'oh-my-pi',
+          project: '/work/app',
+          date: '2026-04-12',
+        }),
+      );
+
+      manager.insertMessage(
+        createTestMessage({
+          id: 'msg-upsert-empty',
+          harness: '',
+          project: '',
+          date: '2026-04-12',
+        }),
+      );
+      manager.insertMessage(
+        createTestMessage({
+          id: 'msg-upsert-empty',
+          harness: '   ',
+          project: '   ',
+          date: '2026-04-12',
+        }),
+      );
+      manager.insertMessage({
+        ...createTestMessage({
+          id: 'msg-upsert-empty',
+          date: '2026-04-12',
+        }),
+        harness: null as unknown as string | undefined,
+        project: null as unknown as string | undefined,
+      });
+
+      const rows = manager.getMessagesByDateRange('2026-04-12', '2026-04-12');
+      expect(rows).toHaveLength(1);
+      expect(rows[0].harness).toBe('oh-my-pi');
+      expect(rows[0].project).toBe('/work/app');
+    } finally {
+      manager.close();
+      await removeTemporaryDatabasePath(databasePath);
+    }
+  });
+
+  it('adds and updates project and harness metadata when incoming values are present', async () => {
+    const databasePath = await createTemporaryDatabasePath();
+    const db = initializeDatabase(databasePath);
+    const manager = new DatabaseManager(db);
+
+    try {
+      manager.insertMessage(
+        createTestMessage({
+          id: 'msg-upsert-new',
+          outputTokens: 100,
+          date: '2026-04-12',
+        }),
+      );
+
+      manager.insertMessage(
+        createTestMessage({
+          id: 'msg-upsert-new',
+          harness: 'oh-my-pi',
+          project: '/work/new',
+          outputTokens: 200,
+          date: '2026-04-12',
+        }),
+      );
+
+      let rows = manager.getMessagesByDateRange('2026-04-12', '2026-04-12');
+      expect(rows[0].harness).toBe('oh-my-pi');
+      expect(rows[0].project).toBe('/work/new');
+      expect(rows[0].outputTokens).toBe(200);
+
+      manager.insertMessage(
+        createTestMessage({
+          id: 'msg-upsert-new',
+          harness: 'opencode',
+          project: '/work/updated',
+          outputTokens: 300,
+          cost: 0.75,
+          timestamp: 300,
+          date: '2026-04-13',
+        }),
+      );
+
+      rows = manager.getMessagesByDateRange('0001-01-01', '9999-12-31');
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        harness: 'opencode',
+        project: '/work/updated',
+        outputTokens: 300,
+        cost: 0.75,
+        timestamp: 300,
+        date: '2026-04-13',
+      });
+    } finally {
+      manager.close();
+      await removeTemporaryDatabasePath(databasePath);
+    }
+  });
+});
