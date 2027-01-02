@@ -66,7 +66,8 @@ function runGit(args: readonly string[], cwd: string): GitResult {
     stderr: 'pipe',
   });
   return {
-    exitCode: result.exitCode,
+    // spawnSync exitCode is null when the child dies by signal; fail closed.
+    exitCode: result.exitCode ?? 1,
     stdout: result.stdout.toString().trim(),
     stderr: result.stderr.toString().trim(),
   };

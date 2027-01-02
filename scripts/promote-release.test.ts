@@ -618,7 +618,7 @@ describe('createGateProbe', () => {
     });
     if (result.exitCode !== 0) {
       throw new Error(
-        `jq failed to evaluate the gate query (exit ${result.exitCode}): ${result.stderr.toString().trim()}`,
+        `jq failed to evaluate the gate query (exit ${result.exitCode ?? 'signal'}): ${result.stderr.toString().trim()}`,
       );
     }
     return {
