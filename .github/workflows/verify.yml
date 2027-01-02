@@ -350,6 +350,10 @@ jobs:
           GATE_PACKAGE_SMOKE_LINUX_RESULT: ${{ needs.package_smoke_linux.result }}
           GATE_PACKAGE_SMOKE_MACOS_RESULT: ${{ needs.package_smoke_macos.result }}
           GATE_PACKAGE_SMOKE_WINDOWS_RESULT: ${{ needs.package_smoke_windows.result }}
+          # Bootstrap compatibility bridge for the base-ref gate script, which
+          # still reads this single legacy aggregate key: not a relaxation.
+          # Success only when all three legs succeed; otherwise fail closed.
+          GATE_PACKAGE_SMOKE_RESULT: ${{ ((needs.package_smoke_linux.result == 'failure' || needs.package_smoke_macos.result == 'failure' || needs.package_smoke_windows.result == 'failure') && 'failure') || ((needs.package_smoke_linux.result == 'cancelled' || needs.package_smoke_macos.result == 'cancelled' || needs.package_smoke_windows.result == 'cancelled') && 'cancelled') || ((needs.package_smoke_linux.result == 'success' && needs.package_smoke_macos.result == 'success' && needs.package_smoke_windows.result == 'success') && 'success') || 'skipped' }}
         run: |
           gate_script='scripts/ci-gate.ts'
           if [ -f '.ci-gate-base/scripts/ci-gate.ts' ]; then
