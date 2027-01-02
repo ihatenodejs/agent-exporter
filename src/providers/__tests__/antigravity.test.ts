@@ -1,5 +1,13 @@
 import {createHash} from 'crypto';
-import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'fs';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'fs';
 import {tmpdir} from 'os';
 import {join} from 'path';
 
@@ -71,9 +79,10 @@ const step = (
   createdAt: Uint8Array | undefined,
   primary: Uint8Array,
   retries: Uint8Array[] = [],
+  timestampField = 1,
 ): Uint8Array =>
   blob(
-    ...(createdAt ? [field(1, createdAt)] : []),
+    ...(createdAt ? [field(timestampField, createdAt)] : []),
     field(9, primary),
     ...retries.map((retry) => field(28, blob(field(2, retry)))),
   );
@@ -88,6 +97,20 @@ const genMetadata = (
     field(4, primary),
     ...retries.map((retry) => field(17, retry)),
     field(19, model),
+    field(9, blob(field(4, requestTime))),
+  );
+  return blob(field(2, Uint8Array.from([0xff, 0xff])), field(1, chat));
+};
+
+const genMetadataWithDisplay = (
+  requestTime: Uint8Array,
+  primary: Uint8Array,
+  options: {model?: string; displayName?: string},
+): Uint8Array => {
+  const chat = blob(
+    field(4, primary),
+    ...(options.model ? [field(19, options.model)] : []),
+    ...(options.displayName ? [field(21, options.displayName)] : []),
     field(9, blob(field(4, requestTime))),
   );
   return blob(field(2, Uint8Array.from([0xff, 0xff])), field(1, chat));
@@ -231,7 +254,7 @@ describe('AntigravityAdapter', () => {
     }
   });
 
-  it('skips malformed, unreadable, zero-token, and untimestamped rows without losing another database', async () => {
+  it('skips malformed, zero-token, untimestamped, and unrelated-table rows without losing another database', async () => {
     const root = mkdtempSync(join(tmpdir(), 'antigravity-adapter-'));
     const warn = spyOn(console, 'warn').mockImplementation(() => undefined);
     const error = spyOn(console, 'error').mockImplementation(() => undefined);
@@ -260,16 +283,43 @@ describe('AntigravityAdapter', () => {
       const messages = await new AntigravityAdapter(root).fetchMessages();
       expect(messages).toHaveLength(1);
       expect(messages[0]?.id).toBe('valid');
+      expect(warn).toHaveBeenCalledTimes(1);
       expect(warn).toHaveBeenCalledWith(
         `Failed to parse Antigravity metadata in ${join(root, 'invalid.db')}`,
       );
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      error.mockRestore();
+      warn.mockRestore();
+      rmSync(root, {recursive: true, force: true});
+    }
+  });
+
+  it('logs a real import failure for a corrupt database while syncing others', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'antigravity-adapter-'));
+    const error = spyOn(console, 'error').mockImplementation(() => undefined);
+    const corruptPath = join(root, 'corrupt.db');
+    try {
+      writeFileSync(corruptPath, 'not a sqlite database');
+      const valid = createDatabase(root, 'valid.db');
+      valid
+        .prepare('INSERT INTO steps VALUES (?, ?)')
+        .run(
+          1,
+          step(timestamp(1_710_000_000), usage({input: 1, messageId: 'valid'})),
+        );
+      valid.close();
+
+      const messages = await new AntigravityAdapter(root).fetchMessages();
+
+      expect(messages).toHaveLength(1);
+      expect(messages[0]?.id).toBe('valid');
       expect(error).toHaveBeenCalledWith(
-        `Failed to import Antigravity database ${join(root, 'unreadable.db')}:`,
+        `Failed to import Antigravity database ${corruptPath}:`,
         expect.any(String),
       );
     } finally {
       error.mockRestore();
-      warn.mockRestore();
       rmSync(root, {recursive: true, force: true});
     }
   });
@@ -365,6 +415,518 @@ describe('AntigravityAdapter', () => {
       expect(error).not.toHaveBeenCalled();
     } finally {
       error.mockRestore();
+      rmSync(root, {recursive: true, force: true});
+    }
+  });
+
+  it('reads a step-only database using field-8 timestamps and numeric model fallback', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'antigravity-adapter-'));
+    const warn = spyOn(console, 'warn').mockImplementation(() => undefined);
+    const error = spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const database = new Database(join(root, 'step-only.db'));
+      database.run('CREATE TABLE steps (idx INTEGER, metadata BLOB)');
+      const usedAt = 1_710_000_000;
+      database
+        .prepare('INSERT INTO steps VALUES (?, ?)')
+        .run(
+          1,
+          step(
+            timestamp(usedAt),
+            usage({input: 10, output: 20, messageId: 'step-only'}),
+            [],
+            8,
+          ),
+        );
+      database.close();
+
+      const messages = await new AntigravityAdapter(root).fetchMessages();
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toMatchObject({
+        id: 'step-only',
+        model: 'antigravity-model-42',
+        inputTokens: 10,
+        outputTokens: 20,
+        timestamp: usedAt * 1_000,
+      });
+      expect(warn).not.toHaveBeenCalled();
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      error.mockRestore();
+      warn.mockRestore();
+      rmSync(root, {recursive: true, force: true});
+    }
+  });
+
+  it('prefers field-8 step timestamps over field-1 timestamps', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'antigravity-adapter-'));
+    try {
+      const database = createDatabase(root, 'step-timestamps.db');
+      const usedAt = 1_710_000_000;
+      const preferredAt = 1_720_000_000;
+      database
+        .prepare('INSERT INTO steps VALUES (?, ?)')
+        .run(
+          1,
+          blob(
+            field(1, timestamp(usedAt)),
+            field(8, timestamp(preferredAt)),
+            field(9, usage({input: 3, messageId: 'field-8'})),
+          ),
+        );
+      database.close();
+
+      const messages = await new AntigravityAdapter(root).fetchMessages();
+      expect(messages).toHaveLength(1);
+      expect(messages[0]?.timestamp).toBe(preferredAt * 1_000);
+    } finally {
+      rmSync(root, {recursive: true, force: true});
+    }
+  });
+
+  it('ignores databases without conversation tables without logging warnings', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'antigravity-adapter-'));
+    const warn = spyOn(console, 'warn').mockImplementation(() => undefined);
+    const error = spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const database = new Database(join(root, 'unrelated.db'));
+      database.run('CREATE TABLE metadata (id INTEGER)');
+      database.close();
+
+      expect(await new AntigravityAdapter(root).fetchMessages()).toEqual([]);
+      expect(warn).not.toHaveBeenCalled();
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      error.mockRestore();
+      warn.mockRestore();
+      rmSync(root, {recursive: true, force: true});
+    }
+  });
+
+  it('resolves generation models from field 21 and keeps numeric fallback', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'antigravity-adapter-'));
+    try {
+      const database = createDatabase(root, 'models.db');
+      const usedAt = 1_710_000_000;
+      database
+        .prepare('INSERT INTO gen_metadata VALUES (?)')
+        .run(
+          genMetadataWithDisplay(
+            timestamp(usedAt),
+            usage({input: 1, responseId: 'display-name'}),
+            {displayName: 'Gemini 3.6 Flash (High)'},
+          ),
+        );
+      database.prepare('INSERT INTO gen_metadata VALUES (?)').run(
+        genMetadataWithDisplay(
+          timestamp(usedAt),
+          usage({input: 2, responseId: 'field-19'}),
+          {
+            model: 'gemini-3.8-flash',
+            displayName: 'Gemini 4 Hydrogen (High)',
+          },
+        ),
+      );
+      database
+        .prepare('INSERT INTO gen_metadata VALUES (?)')
+        .run(
+          genMetadataWithDisplay(
+            timestamp(usedAt),
+            usage({input: 3, responseId: 'no-model', modelId: '77'}),
+            {},
+          ),
+        );
+      database.close();
+
+      const messages = await new AntigravityAdapter(root).fetchMessages();
+      expect(messages).toHaveLength(3);
+      expect(
+        messages.find((message) => message.id === 'display-name')?.model,
+      ).toBe('gemini-3.6-flash');
+      expect(messages.find((message) => message.id === 'field-19')?.model).toBe(
+        'gemini-3.8-flash',
+      );
+      expect(messages.find((message) => message.id === 'no-model')?.model).toBe(
+        'antigravity-model-77',
+      );
+    } finally {
+      rmSync(root, {recursive: true, force: true});
+    }
+  });
+
+  it('pairs an identity-less step with its generation by row index', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'antigravity-adapter-'));
+    try {
+      const database = createDatabase(root, 'row-paired.db');
+      const usedAt = 1_710_000_000;
+      const sharedUsage = usage({
+        input: 5,
+        output: 6,
+        modelId: '77',
+      });
+      database
+        .prepare('INSERT INTO steps VALUES (?, ?)')
+        .run(1, step(timestamp(usedAt), sharedUsage, [], 8));
+      database
+        .prepare('INSERT INTO gen_metadata VALUES (?)')
+        .run(
+          genMetadataWithDisplay(
+            timestamp(usedAt),
+            usage({input: 5, output: 6, modelId: '77', responseId: 'row-pair'}),
+            {displayName: 'Gemini 4 Hydrogen'},
+          ),
+        );
+      database.close();
+
+      const messages = await new AntigravityAdapter(root).fetchMessages();
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toMatchObject({
+        id: 'row-pair',
+        model: 'gemini-4-hydrogen',
+        inputTokens: 5,
+        outputTokens: 6,
+      });
+    } finally {
+      rmSync(root, {recursive: true, force: true});
+    }
+  });
+
+  it('pairs identity-less step and generation rows by row and usage index', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'antigravity-adapter-'));
+    try {
+      const database = createDatabase(root, 'no-ids.db');
+      const usedAt = 1_710_000_000;
+      database
+        .prepare('INSERT INTO steps VALUES (?, ?)')
+        .run(
+          1,
+          step(
+            timestamp(usedAt),
+            usage({input: 4, output: 2, modelId: '77'}),
+            [],
+            8,
+          ),
+        );
+      database
+        .prepare('INSERT INTO gen_metadata VALUES (?)')
+        .run(
+          genMetadataWithDisplay(
+            timestamp(usedAt),
+            usage({input: 4, output: 2, modelId: '77'}),
+            {displayName: 'Gemini 3.6 Flash'},
+          ),
+        );
+      database.close();
+
+      const messages = await new AntigravityAdapter(root).fetchMessages();
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toMatchObject({
+        id: 'no-ids-0-0',
+        model: 'gemini-3.6-flash',
+        inputTokens: 4,
+        outputTokens: 2,
+      });
+    } finally {
+      rmSync(root, {recursive: true, force: true});
+    }
+  });
+
+  it('keeps a generation when its identity-paired step has no timestamp', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'antigravity-adapter-'));
+    try {
+      const database = createDatabase(root, 'untimed-step.db');
+      const usedAt = 1_710_000_000;
+      const sharedUsage = usage({
+        input: 2,
+        output: 3,
+        responseId: 'untimed-partner',
+      });
+      database
+        .prepare('INSERT INTO steps VALUES (?, ?)')
+        .run(1, step(undefined, sharedUsage));
+      database
+        .prepare('INSERT INTO gen_metadata VALUES (?)')
+        .run(genMetadata('gemini-3.6-flash', timestamp(usedAt), sharedUsage));
+      database.close();
+
+      const messages = await new AntigravityAdapter(root).fetchMessages();
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toMatchObject({
+        id: 'untimed-partner',
+        model: 'gemini-3.6-flash',
+        inputTokens: 2,
+        outputTokens: 3,
+        timestamp: usedAt * 1_000,
+      });
+    } finally {
+      rmSync(root, {recursive: true, force: true});
+    }
+  });
+
+  it('keeps retry usage when a step reuses its generation row', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'antigravity-adapter-'));
+    try {
+      const database = createDatabase(root, 'retry-pair.db');
+      const usedAt = 1_710_000_000;
+      const primaryUsage = usage({
+        input: 1,
+        output: 1,
+        responseId: 'primary-response',
+      });
+      const retryUsage = usage({input: 2, output: 3});
+      database
+        .prepare('INSERT INTO steps VALUES (?, ?)')
+        .run(8, step(timestamp(usedAt), primaryUsage, [retryUsage], 8));
+      database
+        .prepare('INSERT INTO gen_metadata VALUES (?)')
+        .run(genMetadata('gemini-3.6-flash', timestamp(usedAt), primaryUsage));
+      database.close();
+
+      const messages = await new AntigravityAdapter(root).fetchMessages();
+      expect(messages).toHaveLength(2);
+      expect(
+        messages.find((message) => message.id === 'primary-response'),
+      ).toMatchObject({
+        model: 'gemini-3.6-flash',
+        inputTokens: 1,
+        outputTokens: 1,
+      });
+      expect(
+        messages.find((message) => message.id !== 'primary-response'),
+      ).toMatchObject({
+        inputTokens: 2,
+        outputTokens: 3,
+      });
+    } finally {
+      rmSync(root, {recursive: true, force: true});
+    }
+  });
+
+  it('reads usage from a non-empty WAL sidecar without shm by copying it to a temporary directory', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'antigravity-adapter-'));
+    const error = spyOn(console, 'error').mockImplementation(() => undefined);
+    const sourceDir = join(root, 'source');
+    mkdirSync(sourceDir);
+    const sourcePath = join(sourceDir, 'wal.db');
+    const walPath = join(root, 'wal-copy.db');
+    const walDb = new Database(sourcePath);
+    try {
+      walDb.prepare('PRAGMA journal_mode = WAL').get();
+      walDb.prepare('PRAGMA wal_autocheckpoint = 0').get();
+      walDb.run('CREATE TABLE steps (idx INTEGER, metadata BLOB)');
+      walDb
+        .prepare('INSERT INTO steps VALUES (?, ?)')
+        .run(
+          1,
+          step(
+            timestamp(1_710_000_000),
+            usage({input: 4, messageId: 'wal-copied-msg'}),
+            [],
+            8,
+          ),
+        );
+      expect(statSync(`${sourcePath}-wal`).size).toBeGreaterThan(0);
+      copyFileSync(sourcePath, walPath);
+      copyFileSync(`${sourcePath}-wal`, `${walPath}-wal`);
+      expect(existsSync(`${walPath}-shm`)).toBe(false);
+
+      class WalCopyAdapter extends AntigravityAdapter {
+        protected override openDatabase(databasePath: string): Database {
+          if (databasePath === walPath) {
+            const db = super.openDatabase(databasePath);
+            return {
+              query: () => {
+                throw Object.assign(new Error('unable to open database file'), {
+                  code: 'SQLITE_CANTOPEN',
+                });
+              },
+              close: () => db.close(),
+            } as unknown as Database;
+          }
+          return super.openDatabase(databasePath);
+        }
+
+        protected override openImmutableDatabase(
+          databasePath: string,
+        ): Database {
+          if (databasePath === walPath) {
+            throw new Error('immutable read must not ignore a non-empty WAL');
+          }
+          return super.openImmutableDatabase(databasePath);
+        }
+      }
+
+      const messages = await new WalCopyAdapter(root).fetchMessages();
+      expect(messages).toHaveLength(1);
+      expect(messages[0]?.id).toBe('wal-copied-msg');
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      walDb.close();
+      error.mockRestore();
+      rmSync(root, {recursive: true, force: true});
+    }
+  });
+
+  it('logs and isolates an unreadable source while syncing healthy accounts', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'antigravity-adapter-'));
+    const error = spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const validRoot = join(root, 'valid');
+      mkdirSync(validRoot);
+      const valid = createDatabase(validRoot, 'valid.db');
+      valid
+        .prepare('INSERT INTO steps VALUES (?, ?)')
+        .run(
+          1,
+          step(
+            timestamp(1_710_000_000),
+            usage({input: 1, messageId: 'healthy'}),
+            [],
+            8,
+          ),
+        );
+      valid.close();
+      const brokenPath = join(root, 'not-a-directory');
+      writeFileSync(brokenPath, 'not a directory');
+
+      const messages = await new AntigravityAdapter([
+        {provider: 'Broken', conversationsPath: brokenPath},
+        {provider: 'Healthy', conversationsPath: validRoot},
+      ]).fetchMessages();
+
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toMatchObject({
+        id: 'healthy',
+        provider: 'Healthy',
+      });
+      expect(error).toHaveBeenCalledWith(
+        `Failed to read conversations path ${brokenPath}:`,
+        expect.any(String),
+      );
+    } finally {
+      error.mockRestore();
+      rmSync(root, {recursive: true, force: true});
+    }
+  });
+
+  it('discovers T3CODE_HOME userdata before T3_USERDATA_DIR and default userdata', () => {
+    const root = mkdtempSync(join(tmpdir(), 'antigravity-t3code-'));
+    try {
+      const home = join(root, 'home');
+      const t3CodeHome = join(root, 't3code-home');
+      const explicitUserData = join(root, 'explicit-userdata');
+      const hash = sha256('antigravity');
+      const t3CodeConversations = join(
+        t3CodeHome,
+        'userdata',
+        'providers',
+        'antigravity',
+        hash,
+        'antigravity-acp',
+        'conversations',
+      );
+      const explicitConversations = join(
+        explicitUserData,
+        'providers',
+        'antigravity',
+        sha256('explicit'),
+        'antigravity-acp',
+        'conversations',
+      );
+      const defaultConversations = join(
+        home,
+        '.t3',
+        'userdata',
+        'providers',
+        'antigravity',
+        sha256('default'),
+        'antigravity-acp',
+        'conversations',
+      );
+      mkdirSync(t3CodeConversations, {recursive: true});
+      mkdirSync(explicitConversations, {recursive: true});
+      mkdirSync(defaultConversations, {recursive: true});
+
+      const sources = discoverAntigravitySources({
+        homeDir: home,
+        env: {
+          T3CODE_HOME: t3CodeHome,
+          T3_USERDATA_DIR: explicitUserData,
+        },
+      });
+
+      expect(sources.map((source) => source.conversationsPath)).toEqual([
+        t3CodeConversations,
+      ]);
+    } finally {
+      rmSync(root, {recursive: true, force: true});
+    }
+  });
+
+  it('discovers additional local roots and deduplicated ANTIGRAVITY_DATA_DIR entries', () => {
+    const root = mkdtempSync(join(tmpdir(), 'antigravity-roots-'));
+    try {
+      const home = join(root, 'home');
+      const dataRoot = join(root, 'data-root');
+      const directConversations = join(root, 'direct', 'conversations');
+      const localPaths = [
+        join(home, '.gemini', 'antigravity-ide', 'conversations'),
+        join(home, '.gemini', 'antigravity-backup', 'conversations'),
+        join(home, '.config', 'antigravity', 'conversations'),
+      ];
+      for (const path of localPaths) mkdirSync(path, {recursive: true});
+      mkdirSync(join(dataRoot, 'conversations'), {recursive: true});
+      mkdirSync(directConversations, {recursive: true});
+
+      const sources = discoverAntigravitySources({
+        homeDir: home,
+        env: {
+          ANTIGRAVITY_DATA_DIR: [
+            dataRoot,
+            dataRoot,
+            directConversations,
+            directConversations,
+          ].join(', '),
+        },
+      });
+
+      expect(sources.map((source) => source.conversationsPath)).toEqual([
+        ...localPaths,
+        join(dataRoot, 'conversations'),
+        directConversations,
+      ]);
+    } finally {
+      rmSync(root, {recursive: true, force: true});
+    }
+  });
+
+  it('ignores regular files where conversation directories are expected', () => {
+    const root = mkdtempSync(join(tmpdir(), 'antigravity-files-'));
+    try {
+      const home = join(root, 'home');
+      const fileRoot = join(home, '.gemini', 'antigravity-ide');
+      mkdirSync(fileRoot, {recursive: true});
+      writeFileSync(join(fileRoot, 'conversations'), 'regular file');
+      const validRoot = join(
+        home,
+        '.gemini',
+        'antigravity-backup',
+        'conversations',
+      );
+      mkdirSync(validRoot, {recursive: true});
+      const dataFileRoot = join(root, 'data-file');
+      mkdirSync(dataFileRoot);
+      writeFileSync(join(dataFileRoot, 'conversations'), 'regular file');
+
+      const sources = discoverAntigravitySources({
+        homeDir: home,
+        env: {ANTIGRAVITY_DATA_DIR: join(dataFileRoot, 'conversations')},
+      });
+
+      expect(sources.map((source) => source.conversationsPath)).toEqual([
+        validRoot,
+      ]);
+    } finally {
       rmSync(root, {recursive: true, force: true});
     }
   });
