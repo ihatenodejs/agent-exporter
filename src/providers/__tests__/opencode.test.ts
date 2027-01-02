@@ -199,6 +199,59 @@ const createV1ProjectDatabase = (
   }
 };
 
+const createSessionMessageTable = (db: Database): void => {
+  db.run(`
+    CREATE TABLE session_message (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      type TEXT NOT NULL,
+      seq INTEGER NOT NULL,
+      time_created INTEGER NOT NULL,
+      time_updated INTEGER NOT NULL,
+      data TEXT NOT NULL
+    )
+  `);
+};
+
+const createV1MessageTable = (db: Database): void => {
+  db.run(`
+    CREATE TABLE message (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      time_created INTEGER NOT NULL,
+      time_updated INTEGER NOT NULL,
+      data TEXT NOT NULL
+    )
+  `);
+};
+
+const insertMessageRow = (
+  db: Database,
+  table: 'session_message' | 'message',
+  id: string,
+  sessionId: string,
+  data: Record<string, unknown>,
+  timeCreated = 1_700_000_000_000,
+): void => {
+  if (table === 'session_message') {
+    db.prepare(
+      'INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).run(
+      id,
+      sessionId,
+      'assistant',
+      1,
+      timeCreated,
+      timeCreated + 1000,
+      JSON.stringify(data),
+    );
+    return;
+  }
+  db.prepare(
+    'INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?)',
+  ).run(id, sessionId, timeCreated, timeCreated + 1000, JSON.stringify(data));
+};
+
 describe('OpenCodeAdapter', () => {
   it('returns no messages when the OpenCode storage path is absent', async () => {
     const tmpRoot = mkdtempSync(join(tmpdir(), 'opencode-storage-'));
@@ -688,6 +741,7 @@ describe('OpenCodeAdapter', () => {
       const messages = await new OpenCodeAdapter(
         undefined,
         tmpHome,
+        {},
       ).fetchMessages();
       expect(messages).toHaveLength(1);
       expect(messages[0]?.id).toBe('msg_assistant');
@@ -724,6 +778,324 @@ describe('OpenCodeAdapter', () => {
       const messages = await new OpenCodeAdapter(
         undefined,
         tmpHome,
+        {},
+      ).fetchMessages();
+      expect(messages).toEqual([]);
+    } finally {
+      rmSync(tmpHome, {recursive: true, force: true});
+    }
+  });
+
+  it('reads the default opencode.db from XDG_DATA_HOME', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'opencode-xdg-db-'));
+    const home = join(tmpRoot, 'home');
+    const xdgDataHome = join(tmpRoot, 'xdg-data');
+    const opencodeDir = join(xdgDataHome, 'opencode');
+    const dbPath = join(opencodeDir, 'opencode.db');
+
+    try {
+      mkdirSync(home, {recursive: true});
+      mkdirSync(opencodeDir, {recursive: true});
+      createOpencodeSession(
+        join(home, '.local/share/opencode/storage/message'),
+      );
+
+      const db = new Database(dbPath);
+      try {
+        createSessionMessageTable(db);
+        insertMessageRow(db, 'session_message', 'msg_xdg_db', 'ses_xdg_db', {
+          model: {id: 'claude-3-sonnet', providerID: 'anthropic'},
+          tokens: {
+            input: 10,
+            output: 20,
+            reasoning: 1,
+            cache: {write: 2, read: 3},
+          },
+          cost: 0.75,
+          time: {
+            created: 1_700_000_000_000,
+            completed: 1_700_000_100_000,
+          },
+        });
+      } finally {
+        db.close();
+      }
+
+      const messages = await new OpenCodeAdapter(undefined, home, {
+        XDG_DATA_HOME: xdgDataHome,
+      }).fetchMessages();
+
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toMatchObject({
+        id: 'msg_xdg_db',
+        sessionId: 'ses_xdg_db',
+        harness: 'opencode',
+        provider: 'anthropic',
+        model: 'claude-3-sonnet',
+        inputTokens: 10,
+        outputTokens: 20,
+        reasoningTokens: 1,
+        cacheCreationTokens: 2,
+        cacheReadTokens: 3,
+        cost: 0.75,
+      });
+    } finally {
+      rmSync(tmpRoot, {recursive: true, force: true});
+    }
+  });
+
+  it('keeps explicit sourcePath precedence when XDG_DATA_HOME is set', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'opencode-explicit-xdg-'));
+    const home = join(tmpRoot, 'home');
+    const xdgDataHome = join(tmpRoot, 'xdg-data');
+    const opencodeDir = join(xdgDataHome, 'opencode');
+    const dbPath = join(opencodeDir, 'opencode.db');
+    const explicitMessagesPath = join(tmpRoot, 'explicit-messages');
+
+    try {
+      mkdirSync(home, {recursive: true});
+      mkdirSync(opencodeDir, {recursive: true});
+      const db = new Database(dbPath);
+      try {
+        createSessionMessageTable(db);
+        insertMessageRow(db, 'session_message', 'msg_xdg_ignored', 'ses_xdg', {
+          model: {id: 'claude-3-sonnet', providerID: 'anthropic'},
+          tokens: {input: 1, output: 2},
+        });
+      } finally {
+        db.close();
+      }
+      createOpencodeSession(explicitMessagesPath);
+
+      const messages = await new OpenCodeAdapter(explicitMessagesPath, home, {
+        XDG_DATA_HOME: xdgDataHome,
+      }).fetchMessages();
+
+      expect(messages).toHaveLength(1);
+      expect(messages[0]?.id).toBe('msg_assistant');
+    } finally {
+      rmSync(tmpRoot, {recursive: true, force: true});
+    }
+  });
+
+  it('falls back to ~/.local/share when XDG_DATA_HOME is unset or blank', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'opencode-home-default-'));
+    const home = join(tmpRoot, 'home');
+    const opencodeDir = join(home, '.local/share/opencode');
+    const dbPath = join(opencodeDir, 'opencode.db');
+
+    try {
+      mkdirSync(opencodeDir, {recursive: true});
+      const db = new Database(dbPath);
+      try {
+        createV1MessageTable(db);
+        insertMessageRow(db, 'message', 'msg_home_default', 'ses_home', {
+          role: 'assistant',
+          providerID: 'anthropic',
+          modelID: 'claude-3-sonnet',
+          tokens: {input: 5, output: 6},
+        });
+      } finally {
+        db.close();
+      }
+
+      const environments: NodeJS.ProcessEnv[] = [{}, {XDG_DATA_HOME: '   '}];
+      for (const env of environments) {
+        const messages = await new OpenCodeAdapter(
+          undefined,
+          home,
+          env,
+        ).fetchMessages();
+        expect(messages).toHaveLength(1);
+        expect(messages[0]?.id).toBe('msg_home_default');
+      }
+    } finally {
+      rmSync(tmpRoot, {recursive: true, force: true});
+    }
+  });
+
+  it('reads legacy storage/message from XDG_DATA_HOME when the default database is unsupported', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'opencode-xdg-json-'));
+    const home = join(tmpRoot, 'home');
+    const xdgDataHome = join(tmpRoot, 'xdg-data');
+    const opencodeDir = join(xdgDataHome, 'opencode');
+    const dbPath = join(opencodeDir, 'opencode.db');
+
+    try {
+      mkdirSync(home, {recursive: true});
+      mkdirSync(opencodeDir, {recursive: true});
+      const db = new Database(dbPath);
+      try {
+        db.run('CREATE TABLE unsupported_meta (id TEXT PRIMARY KEY)');
+      } finally {
+        db.close();
+      }
+      createOpencodeSession(join(opencodeDir, 'storage/message'));
+
+      const messages = await new OpenCodeAdapter(undefined, home, {
+        XDG_DATA_HOME: xdgDataHome,
+      }).fetchMessages();
+
+      expect(messages).toHaveLength(1);
+      expect(messages[0]?.id).toBe('msg_assistant');
+    } finally {
+      rmSync(tmpRoot, {recursive: true, force: true});
+    }
+  });
+
+  it('prefers V2 rows and reads V1 only for sessions absent from V2', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'opencode-mixed-schema-'));
+    const dbPath = join(tmpRoot, 'opencode.db');
+
+    try {
+      const db = new Database(dbPath);
+      try {
+        createSessionMessageTable(db);
+        createV1MessageTable(db);
+        insertMessageRow(
+          db,
+          'session_message',
+          'msg_migrated_v2',
+          'ses_migrated',
+          {
+            model: {id: 'claude-3-sonnet', providerID: 'anthropic'},
+            tokens: {
+              input: 100,
+              output: 50,
+              reasoning: 5,
+              cache: {write: 2, read: 4},
+            },
+            cost: 1.25,
+          },
+        );
+        insertMessageRow(
+          db,
+          'message',
+          'msg_migrated_v1_copy',
+          'ses_migrated',
+          {
+            role: 'assistant',
+            providerID: 'anthropic',
+            modelID: 'claude-3-sonnet',
+            tokens: {input: 999, output: 999},
+          },
+        );
+        insertMessageRow(db, 'message', 'msg_v1_only', 'ses_v1_only', {
+          role: 'assistant',
+          providerID: 'openai',
+          modelID: 'gpt-6',
+          tokens: {
+            input: 12,
+            output: 34,
+            reasoning: 56,
+            cache: {write: 7, read: 8},
+          },
+          cost: 0.5,
+        });
+        insertMessageRow(db, 'message', 'msg_v1_user', 'ses_v1_only', {
+          role: 'user',
+          providerID: 'openai',
+          modelID: 'gpt-6',
+          tokens: {input: 999, output: 999},
+        });
+      } finally {
+        db.close();
+      }
+
+      const messages = await new OpenCodeAdapter(dbPath).fetchMessages();
+
+      expect(messages.map((message) => message.id)).toEqual([
+        'msg_migrated_v2',
+        'msg_v1_only',
+      ]);
+      const v2Message = messages.find(
+        (message) => message.id === 'msg_migrated_v2',
+      );
+      const v1Message = messages.find(
+        (message) => message.id === 'msg_v1_only',
+      );
+      expect(v2Message).toMatchObject({
+        sessionId: 'ses_migrated',
+        inputTokens: 100,
+        outputTokens: 50,
+        reasoningTokens: 5,
+        cacheCreationTokens: 2,
+        cacheReadTokens: 4,
+        cost: 1.25,
+      });
+      expect(v1Message).toMatchObject({
+        sessionId: 'ses_v1_only',
+        harness: 'opencode',
+        provider: 'openai',
+        model: 'gpt-6',
+        inputTokens: 12,
+        outputTokens: 34,
+        reasoningTokens: 56,
+        cacheCreationTokens: 7,
+        cacheReadTokens: 8,
+        cost: 0.5,
+      });
+    } finally {
+      rmSync(tmpRoot, {recursive: true, force: true});
+    }
+  });
+
+  it('falls back to storage/message when the message table is missing required columns', async () => {
+    const tmpHome = mkdtempSync(join(tmpdir(), 'opencode-malformed-db-'));
+    const opencodeDir = join(tmpHome, '.local/share/opencode');
+    const dbPath = join(opencodeDir, 'opencode.db');
+    const messagesDir = join(opencodeDir, 'storage/message');
+
+    try {
+      mkdirSync(opencodeDir, {recursive: true});
+      const db = new Database(dbPath);
+      try {
+        db.run(`
+          CREATE TABLE message (
+            id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            time_created INTEGER NOT NULL
+          )
+        `);
+      } finally {
+        db.close();
+      }
+
+      createOpencodeSession(messagesDir);
+
+      const messages = await new OpenCodeAdapter(
+        undefined,
+        tmpHome,
+        {},
+      ).fetchMessages();
+      expect(messages).toHaveLength(1);
+      expect(messages[0]?.id).toBe('msg_assistant');
+    } finally {
+      rmSync(tmpHome, {recursive: true, force: true});
+    }
+  });
+
+  it('does not fall back to storage/message when session_message has an empty valid schema', async () => {
+    const tmpHome = mkdtempSync(join(tmpdir(), 'opencode-empty-v2-db-'));
+    const opencodeDir = join(tmpHome, '.local/share/opencode');
+    const dbPath = join(opencodeDir, 'opencode.db');
+    const messagesDir = join(opencodeDir, 'storage/message');
+
+    try {
+      mkdirSync(opencodeDir, {recursive: true});
+      const db = new Database(dbPath);
+      try {
+        createSessionMessageTable(db);
+      } finally {
+        db.close();
+      }
+
+      createOpencodeSession(messagesDir);
+
+      const messages = await new OpenCodeAdapter(
+        undefined,
+        tmpHome,
+        {},
       ).fetchMessages();
       expect(messages).toEqual([]);
     } finally {

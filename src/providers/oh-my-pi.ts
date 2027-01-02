@@ -14,7 +14,7 @@ import type {MessagesProviderAdapter, UnifiedMessage} from '../core/types';
 const SessionHeaderSchema = z.object({
   type: z.literal('session'),
   id: z.string(),
-  cwd: z.string().optional(),
+  cwd: z.unknown().optional(),
 });
 
 const AssistantMessageSchema = z.object({
@@ -120,9 +120,12 @@ export class OhMyPiAdapter implements MessagesProviderAdapter {
                 const header = SessionHeaderSchema.safeParse(entry);
                 if (header.success) {
                   sessionId ??= header.data.id;
-                  const headerCwd = header.data.cwd?.trim();
-                  if (!sessionCwd && headerCwd) {
-                    sessionCwd = headerCwd;
+                  const rawCwd = header.data.cwd;
+                  if (!sessionCwd && typeof rawCwd === 'string') {
+                    const headerCwd = rawCwd.trim();
+                    if (headerCwd) {
+                      sessionCwd = headerCwd;
+                    }
                   }
                   continue;
                 }
