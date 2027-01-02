@@ -90,7 +90,8 @@ export const defaultCommandRunner: CommandRunner = (command, cwd) => {
     stderr: 'pipe',
   });
   return {
-    code: result.exitCode,
+    // spawnSync exitCode is null when the child dies by signal; fail closed.
+    code: result.exitCode ?? 1,
     stdout: result.stdout.toString(),
     stderr: result.stderr.toString(),
   };

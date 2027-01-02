@@ -445,7 +445,7 @@ describe('cli behaviour', () => {
       {cwd, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe'},
     );
     return {
-      code: result.exitCode,
+      code: result.exitCode ?? 1,
       stdout: result.stdout.toString(),
       stderr: result.stderr.toString(),
     };
