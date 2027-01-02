@@ -499,7 +499,9 @@ jobs:
               archive="agent-exporter-$TARGET.zip"
               test -f "release-artifacts/$archive"
               rm -rf native && mkdir -p native
-              unzip -q "release-artifacts/$archive" -d native
+              # Git Bash on windows-latest does not ship unzip; use the
+              # built-in PowerShell archive command instead.
+              powershell.exe -NoProfile -NonInteractive -Command "Expand-Archive -LiteralPath 'release-artifacts/$archive' -DestinationPath 'native' -Force"
               ;;
             *)
               archive="agent-exporter-$TARGET.tar.gz"
