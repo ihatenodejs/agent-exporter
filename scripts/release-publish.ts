@@ -1,5 +1,7 @@
-import {readFile, writeFile} from 'node:fs/promises';
+import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
+import {isDeepStrictEqual} from 'node:util';
 
 import {
   defaultCommandRunner,
@@ -17,14 +19,19 @@ import {
   type ReleaseChannel,
 } from './release-config';
 import {
+  RELEASE_MANIFEST_TARGETS,
+  parseReleaseManifest,
   sha256Hex,
   validateReleaseManifest,
   type ReleaseManifest,
 } from './release-manifest';
 import {
   CHECKSUMS_FILE_NAME,
+  COMPAT_ALIAS_FILE_NAME,
+  NATIVE_TARGETS,
   NPM_PACKAGE_NAME,
   RELEASE_MANIFEST_FILE_NAME,
+  RELEASE_NOTES_FILE_NAME,
   verifyChecksumsFile,
 } from './release-package';
 
@@ -109,6 +116,7 @@ interface ValidatedRelease {
   readonly channel: ReleaseChannel;
   readonly manifest: ReleaseManifest;
   readonly notesText: string;
+  readonly repository: string;
   readonly tarballPath: string;
   readonly tarballSri: string;
   readonly uploadPaths: readonly string[];
@@ -146,8 +154,10 @@ interface MetadataOutcome extends PhaseOutcome {
 
 interface ReleaseAsset {
   readonly digest: string | undefined;
+  readonly id: number | undefined;
   readonly name: string;
   readonly size: number;
+  readonly state: string | undefined;
 }
 
 interface ReleaseState {
@@ -229,6 +239,19 @@ function distTagForChannel(channel: ReleaseChannel): string {
   return channel === 'stable' ? RELEASE_STABLE_CHANNEL : RELEASE_DEV_CHANNEL;
 }
 
+/** The exact artifact set a publication run may upload for one version. */
+export function expectedReleaseArtifactNames(
+  version: string,
+): readonly string[] {
+  return [
+    `${NPM_PACKAGE_NAME}-${version}.tgz`,
+    ...NATIVE_TARGETS.map((target) => target.archiveName),
+    COMPAT_ALIAS_FILE_NAME,
+    RELEASE_NOTES_FILE_NAME,
+    CHECKSUMS_FILE_NAME,
+  ];
+}
+
 function runChecked(
   run: CommandRunner,
   command: readonly string[],
@@ -292,10 +315,16 @@ async function validateRelease(
     );
   }
 
+  const shape = parseReleaseManifest(parsed);
+  if (!shape.ok || shape.manifest === undefined) {
+    hardStop(`release manifest failed validation: ${shape.errors.join('; ')}`);
+  }
   const validation = await validateReleaseManifest(parsed, {
     directory: artifactDirectory,
     expectedChannel: channel,
+    expectedFiles: expectedReleaseArtifactNames(shape.manifest.version),
     expectedRepository: request.repository,
+    expectedTargets: RELEASE_MANIFEST_TARGETS,
   });
   if (!validation.ok || validation.manifest === undefined) {
     hardStop(
@@ -370,10 +399,11 @@ async function validateRelease(
     );
   }
 
-  const uploadPaths = [
-    ...manifest.files.map((file) => file.relativePath),
-    RELEASE_MANIFEST_FILE_NAME,
-  ];
+  const uploadPaths = manifest.files.map((file) => file.relativePath);
+  if (!uploadPaths.includes(CHECKSUMS_FILE_NAME)) {
+    uploadPaths.push(CHECKSUMS_FILE_NAME);
+  }
+  uploadPaths.push(RELEASE_MANIFEST_FILE_NAME);
 
   return {
     artifactDirectory,
@@ -381,6 +411,7 @@ async function validateRelease(
     channel,
     manifest,
     notesText,
+    repository: request.repository,
     tarballPath: join(artifactDirectory, tarball.relativePath),
     tarballSri,
     uploadPaths,
@@ -445,10 +476,14 @@ function parseReleaseState(payload: unknown): ReleaseState {
       continue;
     }
     const digest = asset.digest;
+    const id = asset.id;
+    const state = asset.state;
     assets.push({
       digest: typeof digest === 'string' ? digest : undefined,
+      id: typeof id === 'number' ? id : undefined,
       name,
       size,
+      state: typeof state === 'string' ? state : undefined,
     });
   }
   return {
@@ -540,7 +575,7 @@ function readDistTags(
   repositoryPath: string,
 ): Record<string, string> | undefined {
   const result = run(
-    ['npm', 'view', NPM_PACKAGE_NAME, 'dist-tags', '--json'],
+    ['npm', 'dist-tag', 'ls', NPM_PACKAGE_NAME],
     repositoryPath,
   );
   if (result.code !== 0) {
@@ -551,29 +586,155 @@ function readDistTags(
       `could not read the dist-tags of ${NPM_PACKAGE_NAME}: ${result.stderr.trim()}`,
     );
   }
-  const record = asRecord(JSON.parse(result.stdout) as unknown);
-  if (record === undefined) {
-    hardStop(`the dist-tags of ${NPM_PACKAGE_NAME} are not an object`);
-  }
   const tags: Record<string, string> = {};
-  for (const [key, value] of Object.entries(record)) {
-    if (typeof value === 'string') {
-      tags[key] = value;
+  for (const rawLine of result.stdout.split('\n')) {
+    const line = rawLine.trim();
+    if (line.length === 0) {
+      continue;
     }
+    const match = /^(\S+):\s*(\S+)$/.exec(line);
+    if (match === null) {
+      hardStop(
+        `could not parse dist-tag line "${line}" for ${NPM_PACKAGE_NAME}`,
+      );
+    }
+    tags[match[1]] = match[2];
   }
   return tags;
 }
 
+interface ParsedSemver {
+  readonly core: readonly [number, number, number];
+  readonly prerelease: readonly string[];
+}
+
+function parseSemver(value: string): ParsedSemver | undefined {
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(value);
+  if (match === null) {
+    return undefined;
+  }
+  const prerelease = match.at(4);
+  return {
+    core: [Number(match[1]), Number(match[2]), Number(match[3])],
+    prerelease:
+      prerelease === undefined
+        ? []
+        : prerelease.split('.').filter((identifier) => identifier.length > 0),
+  };
+}
+
+/**
+ * Compare two semver versions by precedence: major, minor, patch, then
+ * prerelease identifiers. Returns a negative number when `left` sorts before
+ * `right`, positive when it sorts after, and zero when they are equal.
+ */
+export function compareSemver(left: string, right: string): number {
+  const leftVersion = parseSemver(left);
+  if (leftVersion === undefined) {
+    throw new Error(`"${left}" is not a semver version`);
+  }
+  const rightVersion = parseSemver(right);
+  if (rightVersion === undefined) {
+    throw new Error(`"${right}" is not a semver version`);
+  }
+  const [leftMajor, leftMinor, leftPatch] = leftVersion.core;
+  const [rightMajor, rightMinor, rightPatch] = rightVersion.core;
+  if (leftMajor !== rightMajor) {
+    return leftMajor < rightMajor ? -1 : 1;
+  }
+  if (leftMinor !== rightMinor) {
+    return leftMinor < rightMinor ? -1 : 1;
+  }
+  if (leftPatch !== rightPatch) {
+    return leftPatch < rightPatch ? -1 : 1;
+  }
+  const leftPre = leftVersion.prerelease;
+  const rightPre = rightVersion.prerelease;
+  if (leftPre.length === 0 && rightPre.length === 0) {
+    return 0;
+  }
+  if (leftPre.length === 0) {
+    return 1;
+  }
+  if (rightPre.length === 0) {
+    return -1;
+  }
+  const length = Math.max(leftPre.length, rightPre.length);
+  for (let index = 0; index < length; index += 1) {
+    const leftId = leftPre.at(index);
+    const rightId = rightPre.at(index);
+    if (leftId === undefined) {
+      return -1;
+    }
+    if (rightId === undefined) {
+      return 1;
+    }
+    const leftNumeric = /^\d+$/.test(leftId);
+    const rightNumeric = /^\d+$/.test(rightId);
+    if (leftNumeric && rightNumeric) {
+      const difference = Number(leftId) - Number(rightId);
+      if (difference !== 0) {
+        return difference < 0 ? -1 : 1;
+      }
+      continue;
+    }
+    if (leftNumeric !== rightNumeric) {
+      return leftNumeric ? -1 : 1;
+    }
+    if (leftId !== rightId) {
+      return leftId < rightId ? -1 : 1;
+    }
+  }
+  return 0;
+}
+
+interface PackageJsonSnapshot {
+  readonly fields: Record<string, unknown>;
+  readonly version: unknown;
+}
+
+function readPackageJsonSnapshot(
+  run: CommandRunner,
+  repositoryPath: string,
+  revision: string,
+): PackageJsonSnapshot | undefined {
+  const raw = readBranchFile(run, repositoryPath, revision, 'package.json');
+  if (raw === undefined) {
+    return undefined;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw) as unknown;
+  } catch {
+    return undefined;
+  }
+  const record = asRecord(parsed);
+  if (record === undefined) {
+    return undefined;
+  }
+  const fields: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (key !== 'version') {
+      fields[key] = value;
+    }
+  }
+  return {fields, version: record.version};
+}
+
 /**
  * True when every commit between two revisions touches generated release
- * metadata only. That is the single shape a release branch may legitimately
- * gain between packaging a candidate and resuming it.
+ * metadata only, the package.json change is limited to the release version,
+ * and the branch changelog carries the manifest release notes. That is the
+ * single shape a release branch may legitimately gain between packaging a
+ * candidate and resuming it.
  */
 function isMetadataSuccessor(
   run: CommandRunner,
   repositoryPath: string,
   from: string,
   to: string,
+  version: string,
+  notesText: string,
 ): boolean {
   if (from === to) {
     return true;
@@ -599,9 +760,34 @@ function isMetadataSuccessor(
   if (changed.length === 0) {
     return false;
   }
-  return changed.every((path) =>
-    (METADATA_PATHS as readonly string[]).includes(path),
+  if (
+    !changed.every((path) =>
+      (METADATA_PATHS as readonly string[]).includes(path),
+    )
+  ) {
+    return false;
+  }
+  const fromPackage = readPackageJsonSnapshot(run, repositoryPath, from);
+  const toPackage = readPackageJsonSnapshot(run, repositoryPath, to);
+  if (fromPackage === undefined || toPackage === undefined) {
+    return false;
+  }
+  if (toPackage.version !== version) {
+    return false;
+  }
+  if (!isDeepStrictEqual(fromPackage.fields, toPackage.fields)) {
+    return false;
+  }
+  const changelog = readBranchFile(
+    run,
+    repositoryPath,
+    to,
+    CHANGELOG_FILE_NAME,
   );
+  if (changelog === undefined) {
+    return false;
+  }
+  return changelog.includes(notesText);
 }
 
 // ---------------------------------------------------------------------------
@@ -661,41 +847,121 @@ function ensureReleaseTag(context: PublishContext): PhaseOutcome {
   return {actions: [`tag:created ${tag}@${sourceSha}`], mutations: 1};
 }
 
+function readLocalChannelNote(
+  run: CommandRunner,
+  repositoryPath: string,
+  tag: string,
+  sourceSha: string,
+): string | undefined {
+  const shown = run(
+    ['git', 'notes', '--ref', `semantic-release-${tag}`, 'show', sourceSha],
+    repositoryPath,
+  );
+  if (shown.code === 0) {
+    return shown.stdout.trim();
+  }
+  if (/no note found/i.test(shown.stderr)) {
+    return undefined;
+  }
+  throw new Error(
+    `could not read the channel note for ${tag}: ${shown.stderr.trim()}`,
+  );
+}
+
+function assertReleaseChannelNote(
+  payload: string,
+  tag: string,
+  releaseChannel: string,
+): void {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(payload) as unknown;
+  } catch (error: unknown) {
+    hardStop(
+      `the channel note for ${tag} is not valid JSON: ${describeError(error)}`,
+    );
+  }
+  const record = asRecord(parsed);
+  if (record === undefined) {
+    hardStop(`the channel note for ${tag} is not a JSON object`);
+  }
+  const channels = record.channels;
+  if (!Array.isArray(channels)) {
+    hardStop(`the channel note for ${tag} has no channels list`);
+  }
+  const entries: readonly unknown[] = channels;
+  const channelNames: string[] = [];
+  for (const entry of entries) {
+    if (typeof entry !== 'string') {
+      hardStop(`the channel note for ${tag} has a non-string channel`);
+    }
+    channelNames.push(entry);
+  }
+  if (!channelNames.includes(releaseChannel)) {
+    hardStop(
+      `the channel note for ${tag} lists channels [${channelNames.join(', ')}], expected ${releaseChannel}`,
+    );
+  }
+}
+
 function ensureReleaseChannelNote(context: PublishContext): PhaseOutcome {
   const {channel, repositoryPath, remote, run, sourceSha, tag} = context;
   const noteRef = `refs/notes/semantic-release-${tag}`;
+  const noteName = `semantic-release-${tag}`;
+  const releaseChannel =
+    channel === 'stable' ? RELEASE_STABLE_CHANNEL : RELEASE_DEV_CHANNEL;
   const existing = runChecked(
     run,
     ['git', 'ls-remote', '--', remote, noteRef],
     repositoryPath,
     `read channel note ${tag} from ${remote}`,
   );
-  if (existing.stdout.trim().length > 0) {
-    return {actions: [`note:verified ${tag}`], mutations: 0};
+  const hasRemoteRef = existing.stdout.trim().length > 0;
+  if (hasRemoteRef) {
+    runChecked(
+      run,
+      [
+        'git',
+        'fetch',
+        '--no-tags',
+        '--force',
+        remote,
+        `+${noteRef}:${noteRef}`,
+      ],
+      repositoryPath,
+      `fetch channel note ${tag} from ${remote}`,
+    );
   }
 
-  const releaseChannel =
-    channel === 'stable' ? RELEASE_STABLE_CHANNEL : RELEASE_DEV_CHANNEL;
-  runChecked(
-    run,
-    [
-      'git',
-      '-c',
-      `user.name=${BOT_NAME}`,
-      '-c',
-      `user.email=${BOT_EMAIL}`,
-      'notes',
-      '--ref',
-      `semantic-release-${tag}`,
-      'add',
-      '-f',
-      '-m',
-      JSON.stringify({channels: [releaseChannel]}),
-      sourceSha,
-    ],
-    repositoryPath,
-    `record channel note for ${tag}`,
-  );
+  const current = readLocalChannelNote(run, repositoryPath, tag, sourceSha);
+  if (current === undefined) {
+    runChecked(
+      run,
+      [
+        'git',
+        '-c',
+        `user.name=${BOT_NAME}`,
+        '-c',
+        `user.email=${BOT_EMAIL}`,
+        'notes',
+        '--ref',
+        noteName,
+        'add',
+        '-f',
+        '-m',
+        JSON.stringify({channels: [releaseChannel]}),
+        sourceSha,
+      ],
+      repositoryPath,
+      `record channel note for ${tag}`,
+    );
+  } else {
+    assertReleaseChannelNote(current, tag, releaseChannel);
+    if (hasRemoteRef) {
+      return {actions: [`note:verified ${tag}`], mutations: 0};
+    }
+  }
+
   runChecked(
     run,
     ['git', 'push', remote, noteRef],
@@ -703,6 +969,77 @@ function ensureReleaseChannelNote(context: PublishContext): PhaseOutcome {
     `push channel note for ${tag}`,
   );
   return {actions: [`note:recorded ${tag}`], mutations: 1};
+}
+
+function readExistingAssetDetail(
+  context: PublishContext,
+  asset: ReleaseAsset,
+): ReleaseAsset {
+  if (asset.state !== undefined || asset.id === undefined) {
+    return asset;
+  }
+  const result = runChecked(
+    context.run,
+    ['gh', 'api', `repos/${context.repository}/releases/assets/${asset.id}`],
+    context.repositoryPath,
+    `read details for existing asset ${asset.name}`,
+  );
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(result.stdout) as unknown;
+  } catch (error: unknown) {
+    hardStop(
+      `could not parse details for existing asset ${asset.name}: ${describeError(error)}`,
+    );
+  }
+  const record = asRecord(parsed);
+  if (record === undefined) {
+    hardStop(`existing asset ${asset.name} details are not a JSON object`);
+  }
+  const digest = record.digest;
+  const id = record.id;
+  const name = record.name;
+  const size = record.size;
+  const state = record.state;
+  return {
+    digest: typeof digest === 'string' ? digest : asset.digest,
+    id: typeof id === 'number' ? id : asset.id,
+    name: typeof name === 'string' ? name : asset.name,
+    size: typeof size === 'number' ? size : asset.size,
+    state: typeof state === 'string' ? state : asset.state,
+  };
+}
+
+async function downloadExistingAsset(
+  context: PublishContext,
+  name: string,
+): Promise<Buffer> {
+  const directory = await mkdtemp(join(tmpdir(), 'agent-exporter-asset-'));
+  try {
+    runChecked(
+      context.run,
+      [
+        'gh',
+        'release',
+        'download',
+        context.tag,
+        '--pattern',
+        name,
+        '--dir',
+        directory,
+        '--clobber',
+      ],
+      context.repositoryPath,
+      `download existing release asset ${name}`,
+    );
+    const bytes = await readBytes(join(directory, name));
+    if (bytes === undefined) {
+      hardStop(`could not read downloaded release asset ${name}`);
+    }
+    return bytes;
+  } finally {
+    await rm(directory, {recursive: true, force: true});
+  }
 }
 
 async function prepareDraftRelease(
@@ -766,15 +1103,57 @@ async function prepareDraftRelease(
       missing.push(name);
       continue;
     }
-    if (existing.size !== bytes.byteLength) {
+    const asset =
+      existing.size === 0
+        ? readExistingAssetDetail(context, existing)
+        : existing;
+    if (asset.size === 0 && asset.state === 'starter') {
+      if (asset.id === undefined) {
+        hardStop(
+          `release ${tag} carries an empty starter placeholder ${name} with no asset id to remove`,
+        );
+      }
+      runChecked(
+        run,
+        [
+          'gh',
+          'api',
+          '--method',
+          'DELETE',
+          `repos/${context.repository}/releases/assets/${asset.id}`,
+        ],
+        repositoryPath,
+        `remove empty starter asset ${name}`,
+      );
+      actions.push(`release:placeholder-removed ${name}`);
+      mutations += 1;
+      missing.push(name);
+      continue;
+    }
+    if (asset.state === 'starter') {
       hardStop(
-        `release ${tag} already carries ${name} at ${existing.size} bytes, but the prepared artifact is ${bytes.byteLength} bytes`,
+        `release ${tag} carries ${name} in a non-empty starter state (${asset.size} bytes); refusing to remove or replace it`,
+      );
+    }
+    if (asset.size !== bytes.byteLength) {
+      hardStop(
+        `release ${tag} already carries ${name} at ${asset.size} bytes, but the prepared artifact is ${bytes.byteLength} bytes`,
       );
     }
     const digest = `sha256:${sha256Hex(bytes)}`;
-    if (existing.digest !== undefined && existing.digest !== digest) {
+    if (asset.digest !== undefined) {
+      if (asset.digest !== digest) {
+        hardStop(
+          `release ${tag} already carries ${name} with digest ${asset.digest}, but the prepared artifact is ${digest}`,
+        );
+      }
+      continue;
+    }
+    const downloaded = await downloadExistingAsset(context, name);
+    const downloadedDigest = `sha256:${sha256Hex(downloaded)}`;
+    if (downloadedDigest !== digest) {
       hardStop(
-        `release ${tag} already carries ${name} with digest ${existing.digest}, but the prepared artifact is ${digest}`,
+        `release ${tag} already carries ${name} whose downloaded bytes hash to ${downloadedDigest}, but the prepared artifact is ${digest}`,
       );
     }
   }
@@ -842,6 +1221,7 @@ async function publishToNpm(context: PublishContext): Promise<NpmOutcome> {
     context;
   const existing = readPublishedIntegrity(run, repositoryPath, version);
   const distTag = distTagForChannel(channel);
+  const tagsBefore = readDistTags(run, repositoryPath);
 
   if (existing !== undefined) {
     if (existing !== tarballSri) {
@@ -849,11 +1229,15 @@ async function publishToNpm(context: PublishContext): Promise<NpmOutcome> {
         `npm already has ${NPM_PACKAGE_NAME}@${version} with integrity ${existing}, but the prepared tarball is ${tarballSri}; published bytes are never replaced`,
       );
     }
-    const tags = readDistTags(run, repositoryPath);
-    const assigned = tags?.[distTag];
+    const assigned = tagsBefore?.[distTag];
     if (assigned !== version) {
       hardStop(
         `npm has ${NPM_PACKAGE_NAME}@${version} on dist-tag "${assigned ?? '(none)'}", but the ${channel} channel requires "${distTag}"`,
+      );
+    }
+    if (channel === 'dev' && tagsBefore?.[RELEASE_STABLE_CHANNEL] === version) {
+      hardStop(
+        `npm has ${NPM_PACKAGE_NAME}@${version} on dist-tag "latest", which the dev channel must not publish to`,
       );
     }
     return {
@@ -863,9 +1247,23 @@ async function publishToNpm(context: PublishContext): Promise<NpmOutcome> {
     };
   }
 
-  const latestBefore = readDistTags(run, repositoryPath)?.[
-    RELEASE_STABLE_CHANNEL
-  ];
+  const assignedBefore = tagsBefore?.[distTag];
+  if (assignedBefore !== undefined) {
+    let comparison = 0;
+    try {
+      comparison = compareSemver(version, assignedBefore);
+    } catch {
+      hardStop(
+        `npm dist-tag "${distTag}" resolves to "${assignedBefore}", which is not a semver version`,
+      );
+    }
+    if (comparison <= 0) {
+      hardStop(
+        `npm dist-tag "${distTag}" is already at ${assignedBefore}; refusing to publish ${version}`,
+      );
+    }
+  }
+  const latestBefore = tagsBefore?.[RELEASE_STABLE_CHANNEL];
   runChecked(
     run,
     ['npm', 'publish', tarballPath, '--tag', distTag, '--access', 'public'],
@@ -1321,7 +1719,16 @@ export async function publishOrRecoverRelease(
         `the caller expects ${request.sourceSha}, the artifacts come from ${sourceSha}, and ${branch} is at ${tip}`,
       );
     }
-    if (!isMetadataSuccessor(run, repositoryPath, sourceSha, tip)) {
+    if (
+      !isMetadataSuccessor(
+        run,
+        repositoryPath,
+        sourceSha,
+        tip,
+        manifest.version,
+        validated.notesText,
+      )
+    ) {
       hardStop(
         `${branch} moved from ${sourceSha} to ${tip} with changes that are not release metadata`,
       );
