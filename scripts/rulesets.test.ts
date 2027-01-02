@@ -9,6 +9,7 @@ import {
   parseRulesetDetail,
   parseRulesetInventory,
   parseRulesetList,
+  parseRulesetListPages,
   type LiveRulesetDetail,
 } from './rulesets';
 
@@ -28,7 +29,7 @@ const gateStatusRule = {
 const conversationRule = {
   type: 'pull_request',
   parameters: {
-    require_conversation_resolution: true,
+    required_review_thread_resolution: true,
     required_approving_review_count: 0,
   },
 };
@@ -201,10 +202,38 @@ describe('parseRulesetList', () => {
   });
 });
 
+describe('parseRulesetListPages', () => {
+  test('flattens slurped pages and keeps rulesets beyond item 30', () => {
+    const firstPage = Array.from({length: 30}, (_, index) => ({
+      id: index + 1,
+      name: `ruleset-${index + 1}`,
+      target: 'branch',
+      enforcement: 'active',
+    }));
+    const secondPage = [
+      {id: 31, name: 'release-tags', target: 'tag', enforcement: 'active'},
+    ];
+    const summaries = parseRulesetListPages([firstPage, secondPage]);
+    expect(summaries).toHaveLength(31);
+    expect(summaries.at(-1)).toEqual({
+      id: 31,
+      name: 'release-tags',
+      target: 'tag',
+      enforcement: 'active',
+    });
+  });
+
+  test('handles an empty or unusable paginated payload', () => {
+    expect(parseRulesetListPages([])).toEqual([]);
+    expect(parseRulesetListPages({message: 'Not Found'})).toEqual([]);
+  });
+});
+
 describe('parseRulesetDetail', () => {
   test('reads ref includes, status checks, and conversation resolution', () => {
     const detail = detailFor(branchRulesetPayload(1, 'dev', 'refs/heads/dev'));
     expect(detail.include).toEqual(['refs/heads/dev']);
+    expect(detail.exclude).toEqual([]);
     expect(detail.enforcement).toBe('active');
     const statusRule = detail.rules.find(
       (rule) => rule.type === 'required_status_checks',
@@ -218,9 +247,23 @@ describe('parseRulesetDetail', () => {
     expect(pullRequest?.requireConversationResolution).toBe(true);
   });
 
+  test('reads ref excludes alongside includes', () => {
+    const detail = detailFor({
+      ...branchRulesetPayload(1, 'release-branches', 'refs/heads/release/dev'),
+      conditions: {
+        ref_name: {
+          include: ['refs/heads/release/dev', 'refs/heads/release/main'],
+          exclude: ['refs/heads/release/*', 'refs/tags/v*'],
+        },
+      },
+    });
+    expect(detail.exclude).toEqual(['refs/heads/release/*', 'refs/tags/v*']);
+  });
+
   test('tolerates a ruleset without conditions or rules', () => {
     const detail = detailFor({id: 9, name: 'empty', target: 'branch'});
     expect(detail.include).toEqual([]);
+    expect(detail.exclude).toEqual([]);
     expect(detail.rules).toEqual([]);
     expect(detail.enforcement).toBe('');
   });
@@ -409,7 +452,7 @@ describe('diffRulesets', () => {
       {
         ruleset: 'branch-protection-dev',
         message:
-          'pull_request.require_conversation_resolution is false; expected true',
+          'pull_request.required_review_thread_resolution is false; expected true',
       },
     ]);
   });
@@ -442,6 +485,118 @@ describe('diffRulesets', () => {
         message: 'missing ref include "refs/heads/release/main"',
       },
     ]);
+  });
+
+  test('reports an exclude pattern that removes required release branches', () => {
+    const live = liveInventoryInSync().map((ruleset) =>
+      ruleset.name === 'release-branches'
+        ? {...ruleset, exclude: ['refs/heads/release/*']}
+        : ruleset,
+    );
+    const report = diffRulesets(buildDesiredRulesets(), live);
+    expect(report.passed).toBe(false);
+    expect(report.differences).toEqual([
+      {
+        ruleset: 'release-branches',
+        message:
+          'ref exclude "refs/heads/release/*" removes required include "refs/heads/release/dev"',
+      },
+      {
+        ruleset: 'release-branches',
+        message:
+          'ref exclude "refs/heads/release/*" removes required include "refs/heads/release/main"',
+      },
+    ]);
+  });
+
+  test('reports an exact exclude that removes a protected branch', () => {
+    const live = liveInventoryInSync().map((ruleset) =>
+      ruleset.name === 'branch-protection-dev'
+        ? {...ruleset, exclude: ['refs/heads/dev']}
+        : ruleset,
+    );
+    const report = diffRulesets(buildDesiredRulesets(), live);
+    expect(report.passed).toBe(false);
+    expect(report.differences).toEqual([
+      {
+        ruleset: 'branch-protection-dev',
+        message:
+          'ref exclude "refs/heads/dev" removes required include "refs/heads/dev"',
+      },
+    ]);
+  });
+
+  test('reports a ** exclude pattern that removes a required include', () => {
+    const live = liveInventoryInSync().map((ruleset) =>
+      ruleset.name === 'release-tags'
+        ? {...ruleset, exclude: ['refs/tags/**']}
+        : ruleset,
+    );
+    const report = diffRulesets(buildDesiredRulesets(), live);
+    expect(report.passed).toBe(false);
+    expect(report.differences).toEqual([
+      {
+        ruleset: 'release-tags',
+        message:
+          'ref exclude "refs/tags/**" removes required include "refs/tags/v*"',
+      },
+    ]);
+  });
+
+  test('reports a concrete tag exclude that removes required wildcard tags', () => {
+    const live = liveInventoryInSync().map((ruleset) =>
+      ruleset.name === 'release-tags'
+        ? {...ruleset, exclude: ['refs/tags/v1.2.3']}
+        : ruleset,
+    );
+    const report = diffRulesets(buildDesiredRulesets(), live);
+    expect(report.passed).toBe(false);
+    expect(report.differences).toEqual([
+      {
+        ruleset: 'release-tags',
+        message:
+          'ref exclude "refs/tags/v1.2.3" removes required include "refs/tags/v*"',
+      },
+    ]);
+  });
+
+  test('reports a tag glob exclude that removes required wildcard tags', () => {
+    const live = liveInventoryInSync().map((ruleset) =>
+      ruleset.name === 'release-tags'
+        ? {...ruleset, exclude: ['refs/tags/v1.*']}
+        : ruleset,
+    );
+    const report = diffRulesets(buildDesiredRulesets(), live);
+    expect(report.passed).toBe(false);
+    expect(report.differences).toEqual([
+      {
+        ruleset: 'release-tags',
+        message:
+          'ref exclude "refs/tags/v1.*" removes required include "refs/tags/v*"',
+      },
+    ]);
+  });
+
+  test('accepts a tag exclude pattern for a disjoint prefix', () => {
+    const live = liveInventoryInSync().map((ruleset) =>
+      ruleset.name === 'release-tags'
+        ? {...ruleset, exclude: ['refs/tags/other*']}
+        : ruleset,
+    );
+    const report = diffRulesets(buildDesiredRulesets(), live);
+    expect(report.passed).toBe(true);
+    expect(report.differences).toEqual([]);
+  });
+
+  test('accepts an exclude pattern that does not overlap required includes', () => {
+    const live = liveInventoryInSync().map((ruleset) =>
+      ruleset.name === 'branch-protection-main'
+        ? {...ruleset, exclude: ['refs/heads/feature/*']}
+        : ruleset,
+    );
+    const report = diffRulesets(buildDesiredRulesets(), live);
+    expect(report.passed).toBe(true);
+    expect(report.differences).toEqual([]);
   });
 
   test('reports a tag ruleset that targets branches', () => {
