@@ -5,8 +5,8 @@ that apply to everything under `.github/`.
 
 ## Contents
 
-- `workflows/verify.yml` — quality, tests, native build, and the cross-platform
-  `package:smoke` matrix, collapsed into the single `Test & Build Gate` check.
+- `workflows/verify.yml` — quality, tests, native build, and the per-OS
+  `package:smoke` jobs, collapsed into the single `Test & Build Gate` check.
 - `workflows/open-pull-request.yml` — keeps one rolling `dev` -> `main` pull
   request open; it never merges.
 - `workflows/promote-release.yml` — the only supported way to move
@@ -15,7 +15,7 @@ that apply to everything under `.github/`.
   explicit `RELEASE_ENABLED` switch and a resume path.
 - `workflows/verify-release-identity.yml` — read-only inspection of the release
   app, the pull request app, the live rulesets, and the public npm state.
-- `dependabot.yml` — grouped npm and GitHub Actions updates targeting `dev`.
+- `dependabot.yml` — grouped Bun and GitHub Actions updates targeting `dev`.
 - `AGENTS.md` — this file.
 
 ## Workflow Rules
@@ -61,8 +61,10 @@ that apply to everything under `.github/`.
   variable `RELEASE_ENABLED` must be exactly `true`. Verification, packaging,
   and smoke still run while the switch is off; only publication is suppressed.
 - The publish job runs in the `release-publication` environment, uses the
-  release app identity, and holds `id-token: write` for npm OIDC and
-  `attestations: write` for provenance. It never restores a dependency cache.
+  release app identity, and holds `id-token: write` for npm OIDC. Provenance
+  attestation runs in the candidate-only `attest_artifacts` job in the
+  producing run; retries reuse that attestation instead of minting a new one.
+  The publish job never restores a dependency cache.
 - Publication never rebuilds an artifact. The per-run bundle named
   `release-artifacts-<run_id>-<run_attempt>` is uploaded once and downloaded
   everywhere else; a retry names the original run and the manifest hash so the
@@ -73,7 +75,7 @@ that apply to everything under `.github/`.
 
 ## Dependabot Policy
 
-- `npm` and `github-actions` both target `dev` on a weekly schedule.
+- `bun` and `github-actions` both target `dev` on a weekly schedule.
 - Minor and patch updates arrive grouped; major updates arrive individually for
   deliberate review.
 - Intentional holds live in `HELD_DEPENDENCIES` in `scripts/deps.ts` and must be

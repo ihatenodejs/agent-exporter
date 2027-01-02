@@ -34,9 +34,12 @@ Nothing else in this runbook can publish while the switch is `false`.
 ## 2. Merge the cutover
 
 1. Merge the cutover pull request into `dev`; `Test & Build Gate` must be green.
-2. Promote `dev` to `main` through the rolling pull request, or through
-   Promote Release with `channel: stable`. Confirm that Actions now lists the new
-   Release workflow and that the disabled legacy entry is gone.
+2. Merge the rolling `dev` -> `main` pull request. Confirm that Actions now lists
+   the new Release workflow and that the disabled legacy entry is gone.
+3. Re-enable the Release workflow (Actions -> Release -> "..." -> Enable
+   workflow) while `RELEASE_ENABLED` is still `false`. GitHub can retain the
+   disabled state for the same workflow filename after the file changes, so
+   enabling it explicitly here is required before any release run can start.
 
 ## 3. Bootstrap the release branches
 
@@ -63,7 +66,10 @@ release app. Do not push to them by hand and never force push them.
 4. Store `PR_APP_ID` and `PR_APP_PRIVATE_KEY` as repository secrets (used only
    by `open-pull-request.yml` on `dev`).
 5. Confirm both apps are installed on this repository only, and that the release
-   app is listed as a bypass actor on the release branch and `v*` tag rulesets.
+   app is listed as a bypass actor on the release branch rulesets
+   (`release/dev`, `release/main`). It does not need a bypass on the `v*` tag
+   ruleset: that ruleset permits tag creation and blocks only updates and
+   deletes.
 
 Do not store an npm token. Publication authenticates through OIDC trusted
 publishing; a token would silently reintroduce the long-lived credential this
@@ -75,8 +81,11 @@ cutover removes.
 2. Apply it in Settings -> Rules -> Rulesets:
    - `dev` and `main` require the `Test & Build Gate` check from the Actions
      app, block force pushes and deletion, and require conversation resolution;
-   - `release/dev` and `release/main` block force pushes and deletion;
-   - `v*` tags may be created but never updated or deleted.
+   - `release/dev` and `release/main` block force pushes and deletion, with the
+     release app listed as a bypass actor so promotions and metadata commits can
+     land;
+   - `v*` tags may be created but never updated or deleted; the release app does
+     not need a bypass here.
 3. Confirm there is no drift: `bun run scripts/rulesets.ts --repo <owner/name>`
    exits `0`. Exit code `2` means drift; fix the live settings, not the script.
 
@@ -91,9 +100,11 @@ cutover removes.
 
 ## 8. Exercise the pipeline with publication disabled
 
-1. Promote `dev` to `release/dev` (Promote Release, `channel: dev`,
-   `expected_sha` = the reviewed `dev` head).
-2. Watch the triggered Release run: `plan_and_verify`, `prepare_artifacts`,
+1. Run Release directly in `candidate` mode on `release/dev` (Actions -> Release
+   -> Run workflow, ref `release/dev`, `mode: candidate`). Do not rely on a
+   promotion to trigger this first dry run: when `release/dev` already matches
+   `dev`, the promotion is a no-op, pushes nothing, and triggers no Release run.
+2. Watch the run: `plan_and_verify`, `prepare_artifacts`, `attest_artifacts`,
    `smoke_tarball`, `smoke_native`, and `release_gate` must all pass, and the
    `publish` job must be skipped because `RELEASE_ENABLED` is `false`.
 3. Read the plan output in the run summary and confirm the version and notes are
@@ -124,18 +135,27 @@ here rather than during the identity verification.
    commit, the GitHub release exists as a prerelease with every asset, npm shows
    the version with the prepared integrity and the `dev` dist-tag, `latest` did
    not move, and a backmerge pull request to `dev` is open.
-4. Merge the backmerge pull request. Then promote `dev` to `release/main` and
-   repeat for the first stable release, where `latest` does move.
+4. Merge the backmerge pull request into `dev`. Then merge the rolling
+   `dev` -> `main` pull request, wait for `Test & Build Gate` to succeed on the
+   exact `main` SHA, and run Promote Release with `channel: stable` and
+   `expected_sha` set to that `main` SHA. That promotes `main` to `release/main`
+   for the first stable release, where `latest` does move.
 
 ## Recovery
 
 A run that stops partway is resumed, never re-planned:
 
-1. Open the failed run and record its run id.
-2. Record the manifest hash: `sha256` of `release-manifest.json` from the run's
-   artifact bundle. The publish job prints the version and integrity it verified.
-3. Actions -> Release -> Run workflow on the same branch, `mode: retry`,
-   `original_run_id` and `manifest_hash` from the two steps above.
+1. Open the candidate run that produced the artifacts and record its run id and
+   attempt number from the artifact bundle name
+   (`release-artifacts-<run_id>-<run_attempt>`), never assuming attempt `1`.
+2. Download that same bundle and record the `sha256` of `release-manifest.json`
+   from it. The publish job prints the version and integrity it verified.
+3. Actions -> Release -> Run workflow on the same branch, `mode: retry`, with
+   `original_run_id`, `original_run_attempt`, and `manifest_hash` matching the
+   two steps above. A retry reuses the original candidate's attestation and
+   never generates provenance under the retry run. If the named original run
+   attempt has no successful `attest_artifacts` job, the release gate stops the
+   retry instead of publishing.
 
 The resumed run re-verifies the same bytes, then performs only what is missing:
 
@@ -150,16 +170,21 @@ The resumed run re-verifies the same bytes, then performs only what is missing:
 A retry stops instead of continuing when a tag points at another commit, when the
 registry holds different bytes for the version, when the version sits on the
 wrong dist-tag, when the release branch tip moved without metadata-only changes,
-or when an artifact no longer matches the manifest. Those need a human.
+when an artifact no longer matches the manifest, or when the original run
+attempt has no successful `attest_artifacts` job. Those need a human.
 
 ## Rollback
 
 Publication can be stopped at any time and cannot be undone for a version that
 already reached the registry.
 
-1. **Stop publication.** Set `RELEASE_ENABLED` to `false`. Queued runs then skip
-   the publish job; a run already inside the publish job finishes its current
-   step.
+1. **Stop publication.** Set `RELEASE_ENABLED` to `false`, cancel all queued and
+   active Release runs (Actions -> Release -> "..." -> Cancel workflow), and
+   withhold any pending approvals on the `release-publication` environment. The
+   variable is not a kill switch for a run already inside the `publish` job: that
+   run can still execute after the variable flips, so cancel it and then inspect
+   the logs, tags, GitHub release, npm, and branch metadata to see what already
+   landed.
 2. **Leave tags and published bytes alone.** Never delete or move a `v*` tag and
    never unpublish a version: consumers may already hold those bytes, and the tag
    ruleset forbids the update anyway.
