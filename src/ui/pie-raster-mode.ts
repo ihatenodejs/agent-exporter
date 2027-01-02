@@ -76,7 +76,9 @@ export const resolvePieRasterMode = (
     term === 'screen' ||
     term === 'tmux' ||
     term.startsWith('screen-') ||
-    term.startsWith('tmux-')
+    term.startsWith('tmux-') ||
+    term.startsWith('screen.') ||
+    term.startsWith('tmux.')
   ) {
     return 'half-block';
   }

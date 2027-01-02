@@ -6,6 +6,7 @@ import {render} from 'ink';
 import {computeUsageSummary} from '../../core/statistics';
 import {StatsApp} from '../stats-app';
 
+import type {AggregatedUsageRow, UsageSummary} from '../../core/statistics';
 import type {UnifiedMessage} from '../../core/types';
 
 class CaptureStream extends Writable {
@@ -28,6 +29,67 @@ class CaptureStream extends Writable {
     callback();
   }
 }
+
+const createUsageRow = (name: string): AggregatedUsageRow => ({
+  name,
+  messageCount: 1,
+  inputTokens: 0,
+  outputTokens: 0,
+  cacheCreationTokens: 0,
+  cacheReadTokens: 0,
+  totalTokens: 0,
+  totalCost: 0,
+  activeDays: 1,
+});
+
+const createSummary = (projectRows: AggregatedUsageRow[]): UsageSummary => ({
+  totals: {
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheCreationTokens: 0,
+    cacheReadTokens: 0,
+    totalCost: 0,
+    totalTokens: 0,
+  },
+  harnessRows: [],
+  projectRows,
+  providerRows: [],
+  modelRows: [],
+  messageCount: projectRows.reduce((sum, row) => sum + row.messageCount, 0),
+  activeDays: projectRows.length > 0 ? 1 : 0,
+  totalDays: 1,
+  averageDailyCost: 0,
+  averageDailyTokens: 0,
+});
+
+const renderStats = async (
+  summary: UsageSummary,
+  showHidden = false,
+): Promise<string> => {
+  const stdout = new CaptureStream(120, 40);
+  const instance = render(
+    <StatsApp
+      summary={summary}
+      periodLabel="Today"
+      rangeDescription="December 3, 2026"
+      useRawLabels
+      showHidden={showHidden}
+    />,
+    {
+      stdout: stdout as unknown as NodeJS.WriteStream,
+      interactive: false,
+      patchConsole: false,
+      debug: true,
+    },
+  );
+
+  await instance.waitUntilRenderFlush();
+  instance.unmount();
+  await instance.waitUntilExit();
+  instance.cleanup();
+
+  return Bun.stripANSI(stdout.output);
+};
 
 describe('StatsApp', () => {
   it('renders Harnesses, Providers, and Models sections distinctly', async () => {
@@ -210,5 +272,33 @@ describe('StatsApp', () => {
     expect(output).not.toContain('/work/alpha/app');
     expect(output).not.toContain('/work/beta/app');
     expect(output).not.toContain('/work/solo');
+  });
+
+  it('shows a hidden-row hint when project rows are all zero-usage', async () => {
+    const output = await renderStats(
+      createSummary([
+        createUsageRow('/work/zero-one'),
+        createUsageRow('/work/zero-two'),
+      ]),
+    );
+
+    expect(output).toContain('▸ Projects');
+    expect(output).toContain('+2 more projects hidden (use --show-hidden)');
+    expect(output).not.toContain('No project-attributed usage for this range.');
+  });
+
+  it('renders zero-usage project rows when showHidden is enabled', async () => {
+    const output = await renderStats(
+      createSummary([
+        createUsageRow('/work/zero-one'),
+        createUsageRow('/work/zero-two'),
+      ]),
+      true,
+    );
+
+    expect(output).toContain('zero-one');
+    expect(output).toContain('zero-two');
+    expect(output).not.toContain('No project-attributed usage for this range.');
+    expect(output).not.toContain('more project');
   });
 });

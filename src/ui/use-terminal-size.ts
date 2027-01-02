@@ -28,6 +28,7 @@ export function useTerminalSize(
 ): TerminalSize {
   const {stdout} = useStdout();
   const [size, setSize] = useState<TerminalSize>(() => readStreamSize(stdout));
+  const sizeRef = useRef(size);
   const onResizeSettledRef = useRef(onResizeSettled);
   onResizeSettledRef.current = onResizeSettled;
 
@@ -40,13 +41,14 @@ export function useTerminalSize(
       }
       timer = setTimeout(() => {
         timer = undefined;
-        onResizeSettledRef.current?.();
         const next = readStreamSize(stdout);
-        setSize((prev) =>
-          prev.columns === next.columns && prev.rows === next.rows
-            ? prev
-            : next,
-        );
+        const previous = sizeRef.current;
+        if (next.columns === previous.columns && next.rows === previous.rows) {
+          return;
+        }
+        sizeRef.current = next;
+        onResizeSettledRef.current?.();
+        setSize(next);
       }, debounceMs);
     };
 
