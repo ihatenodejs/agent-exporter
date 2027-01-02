@@ -3,7 +3,10 @@ import {join, resolve} from 'node:path';
 import {Writable} from 'node:stream';
 
 import {
+  RELEASE_DEV_BRANCH,
+  RELEASE_STABLE_BRANCH,
   createReleaseEngineOptions,
+  releaseChannelForBranch,
   type ReleaseChannel,
   type ReleaseEngineOptions,
 } from './release-config';
@@ -75,7 +78,7 @@ type ReleaseEngine = (
  * authenticate a push the planner never intends to make.
  */
 const PRIVATE_ENVIRONMENT_PATTERN =
-  /^(?:ACTIONS_|APPVEYOR|BITBUCKET_|BUILDKITE|CI$|CIRCLE|CODEBUILD|DRONE|GH_|GITHUB_|GITLAB_|GL_|HEROKU|JENKINS|NETLIFY|NODE_AUTH|NPM_|SEMAPHORE|TEAMCITY|TRAVIS|VERCEL)/;
+  /^(?:ACTIONS_|APPVEYOR|BB_TOKEN|BITBUCKET_|BUILDKITE|CI$|CIRCLE|CODEBUILD|DRONE|GH_|GITHUB_|GITLAB_|GIT_ASKPASS|GIT_CREDENTIALS|GL_|HEROKU|JENKINS|NETLIFY|NODE_AUTH|NPM_|SEMAPHORE|TEAMCITY|TRAVIS|VERCEL)/;
 
 const RELEASE_TOOLING_ROOT = join(import.meta.dir, '..', 'release-tooling');
 const ENGINE_ENTRY = join(
@@ -117,6 +120,20 @@ export function createPlanningEnvironment(
     environment[key] = value;
   }
   return environment;
+}
+
+function resolveCurrentBranch(repositoryPath: string): string {
+  const result = Bun.spawnSync(
+    ['git', '-C', repositoryPath, 'symbolic-ref', '--quiet', '--short', 'HEAD'],
+    {stdin: 'ignore', stdout: 'pipe', stderr: 'pipe'},
+  );
+  const branch = result.exitCode === 0 ? result.stdout.toString().trim() : '';
+  if (branch.length === 0) {
+    throw new Error(
+      `cannot determine the current branch in ${repositoryPath}; detached HEAD or git could not read HEAD`,
+    );
+  }
+  return branch;
 }
 
 export function readOriginUrl(repositoryPath: string): string | undefined {
@@ -211,6 +228,15 @@ export async function planRelease(
     repositoryPath,
     request.repositoryUrl,
   );
+  const branch = resolveCurrentBranch(repositoryPath);
+  const branchChannel = releaseChannelForBranch(branch);
+  if (branchChannel !== request.channel) {
+    const expectedBranch =
+      request.channel === 'stable' ? RELEASE_STABLE_BRANCH : RELEASE_DEV_BRANCH;
+    throw new Error(
+      `requested channel "${request.channel}" does not match branch "${branch}" (channel ${branchChannel === undefined ? 'non-release' : `"${branchChannel}"`}); check out ${expectedBranch}`,
+    );
+  }
   const engine = await loadReleaseEngine();
   const sink = createSilentStream();
   const result = await engine(createReleaseEngineOptions(repositoryUrl), {

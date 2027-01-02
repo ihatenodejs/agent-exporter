@@ -17,7 +17,9 @@ const allSuccess: readonly GateJobState[] = [
   {id: 'quality', result: 'success'},
   {id: 'tests', result: 'success'},
   {id: 'native_build', result: 'success'},
-  {id: 'package_smoke', result: 'success'},
+  {id: 'package_smoke_linux', result: 'success'},
+  {id: 'package_smoke_macos', result: 'success'},
+  {id: 'package_smoke_windows', result: 'success'},
 ];
 
 const readyDetector: DetectorState = {result: 'success', docsOnly: false};
@@ -36,7 +38,58 @@ describe('evaluateGate with a full verification', () => {
       'pass',
       'pass',
       'pass',
+      'pass',
+      'pass',
     ]);
+  });
+
+  test('fails when any package smoke leg was cancelled', () => {
+    for (const leg of [
+      'package_smoke_linux',
+      'package_smoke_macos',
+      'package_smoke_windows',
+    ] as const) {
+      const evaluation = evaluateGate(
+        withResult(leg, 'cancelled'),
+        readyDetector,
+      );
+      expect(evaluation.passed).toBe(false);
+      expect(evaluation.failures).toEqual([
+        `${leg}: was cancelled before it finished`,
+      ]);
+    }
+  });
+
+  test('fails when any package smoke leg failed', () => {
+    for (const leg of [
+      'package_smoke_linux',
+      'package_smoke_macos',
+      'package_smoke_windows',
+    ] as const) {
+      const evaluation = evaluateGate(
+        withResult(leg, 'failure'),
+        readyDetector,
+      );
+      expect(evaluation.passed).toBe(false);
+      expect(evaluation.failures).toEqual([`${leg}: failed`]);
+    }
+  });
+
+  test('fails when any package smoke leg was unexpectedly skipped', () => {
+    for (const leg of [
+      'package_smoke_linux',
+      'package_smoke_macos',
+      'package_smoke_windows',
+    ] as const) {
+      const evaluation = evaluateGate(
+        withResult(leg, 'skipped'),
+        readyDetector,
+      );
+      expect(evaluation.passed).toBe(false);
+      expect(evaluation.failures).toEqual([
+        `${leg}: was skipped without an expected documentation-only skip`,
+      ]);
+    }
   });
 
   test('fails when a required job failed', () => {
@@ -61,12 +114,12 @@ describe('evaluateGate with a full verification', () => {
 
   test('fails when a required job was skipped without a docs-only decision', () => {
     const evaluation = evaluateGate(
-      withResult('package_smoke', 'skipped'),
+      withResult('package_smoke_windows', 'skipped'),
       readyDetector,
     );
     expect(evaluation.passed).toBe(false);
     expect(evaluation.failures).toEqual([
-      'package_smoke: was skipped without an expected documentation-only skip',
+      'package_smoke_windows: was skipped without an expected documentation-only skip',
     ]);
   });
 
@@ -89,7 +142,7 @@ describe('evaluateGate with a full verification', () => {
     expect(evaluation.failures).toContain(
       'gate: no substantive job executed; a full verification must run at least one required job',
     );
-    expect(evaluation.failures).toHaveLength(5);
+    expect(evaluation.failures).toHaveLength(7);
   });
 
   test('reports every failing job rather than stopping at the first', () => {
@@ -97,7 +150,9 @@ describe('evaluateGate with a full verification', () => {
       {id: 'quality', result: 'success'},
       {id: 'tests', result: 'failure'},
       {id: 'native_build', result: 'cancelled'},
-      {id: 'package_smoke', result: 'skipped'},
+      {id: 'package_smoke_linux', result: 'skipped'},
+      {id: 'package_smoke_macos', result: 'success'},
+      {id: 'package_smoke_windows', result: 'success'},
     ];
     const evaluation = evaluateGate(jobs, readyDetector);
     expect(evaluation.failures).toHaveLength(3);
@@ -124,10 +179,20 @@ describe('evaluateGate with an expected docs-only skip', () => {
       {id: 'quality', result: 'success'},
       {id: 'tests', result: 'skipped'},
       {id: 'native_build', result: 'skipped'},
-      {id: 'package_smoke', result: 'skipped'},
+      {id: 'package_smoke_linux', result: 'skipped'},
+      {id: 'package_smoke_macos', result: 'skipped'},
+      {id: 'package_smoke_windows', result: 'skipped'},
     ];
     const evaluation = evaluateGate(jobs, detected);
     expect(evaluation.passed).toBe(true);
+    expect(evaluation.rows.map((row) => row.verdict)).toEqual([
+      'pass',
+      'expected skip',
+      'expected skip',
+      'expected skip',
+      'expected skip',
+      'expected skip',
+    ]);
   });
 
   test('still fails a job that ran and failed', () => {
@@ -135,7 +200,9 @@ describe('evaluateGate with an expected docs-only skip', () => {
       {id: 'quality', result: 'failure'},
       {id: 'tests', result: 'skipped'},
       {id: 'native_build', result: 'skipped'},
-      {id: 'package_smoke', result: 'skipped'},
+      {id: 'package_smoke_linux', result: 'skipped'},
+      {id: 'package_smoke_macos', result: 'skipped'},
+      {id: 'package_smoke_windows', result: 'skipped'},
     ];
     const evaluation = evaluateGate(jobs, detected);
     expect(evaluation.passed).toBe(false);
@@ -155,8 +222,8 @@ describe('evaluateGate with an expected docs-only skip', () => {
     expect(evaluation.failures[0]).toContain(
       'changes: the changed-files detector did not succeed',
     );
-    // The four skipped jobs each fail, and nothing substantive executed.
-    expect(evaluation.failures).toHaveLength(6);
+    // The six skipped jobs each fail, and nothing substantive executed.
+    expect(evaluation.failures).toHaveLength(8);
   });
 
   test('a docs-only claim is ignored when the detector result is unknown', () => {
@@ -224,7 +291,9 @@ describe('readGateInput', () => {
       GATE_QUALITY_RESULT: 'success',
       GATE_TESTS_RESULT: 'failure',
       GATE_NATIVE_BUILD_RESULT: 'success',
-      GATE_PACKAGE_SMOKE_RESULT: 'skipped',
+      GATE_PACKAGE_SMOKE_LINUX_RESULT: 'success',
+      GATE_PACKAGE_SMOKE_MACOS_RESULT: 'skipped',
+      GATE_PACKAGE_SMOKE_WINDOWS_RESULT: 'cancelled',
       GATE_CHANGES_RESULT: 'success',
       GATE_CHANGES_DOCS_ONLY: 'true',
     });
@@ -232,7 +301,9 @@ describe('readGateInput', () => {
       {id: 'quality', result: 'success'},
       {id: 'tests', result: 'failure'},
       {id: 'native_build', result: 'success'},
-      {id: 'package_smoke', result: 'skipped'},
+      {id: 'package_smoke_linux', result: 'success'},
+      {id: 'package_smoke_macos', result: 'skipped'},
+      {id: 'package_smoke_windows', result: 'cancelled'},
     ]);
     expect(input.detector).toEqual({result: 'success', docsOnly: true});
   });
@@ -267,6 +338,9 @@ describe('validatePullRequestTitle', () => {
       'squash! feat: add a provider',
       'amend! feat: add a provider',
       'v1.0.5',
+      'v1.2.3',
+      'v1.2.3-rc.1',
+      'v1.2.3+build.5',
     ]) {
       expect(validatePullRequestTitle(title).valid).toBe(true);
     }
@@ -278,6 +352,11 @@ describe('validatePullRequestTitle', () => {
       'feature: add a provider',
       'feat:',
       'feat:nospace',
+      'v1.2.3 release notes',
+      'v1.2.3-',
+      'v1.2.3.4',
+      'v1.2',
+      'release v1.2.3',
       '',
       '   ',
     ]) {

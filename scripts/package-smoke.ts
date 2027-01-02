@@ -12,6 +12,8 @@ import {
 import {tmpdir} from 'node:os';
 import {dirname, isAbsolute, join, relative, resolve} from 'node:path';
 
+import {findForbiddenPackagePaths} from './package-privacy';
+
 const isWindows = process.platform === 'win32';
 const npmCmd = isWindows ? 'npm.cmd' : 'npm';
 
@@ -50,17 +52,6 @@ interface IsolatedState {
   /** Environment for CLI invocations; keeps HOME, caches, and temp state disposable. */
   env: Record<string, string>;
 }
-
-/**
- * Path segments that must never ship inside the npm package: test harnesses,
- * fixtures, repository-only tooling, and planning documents.
- */
-const FORBIDDEN_SEGMENTS: readonly string[] = [
-  '__tests__',
-  '__fixtures__',
-  'release-tooling',
-  'plans',
-];
 
 async function runCommand(
   cmd: string[],
@@ -118,22 +109,11 @@ async function runCommand(
 }
 
 function checkForbiddenEntries(files: readonly string[], source: string): void {
-  for (const file of files) {
-    const norm = file.replace(/\\/g, '/');
-    if (norm.startsWith('dist/') || norm === 'dist') {
-      throw new Error(`Native dist artifact found in ${source}: ${norm}`);
-    }
-    if (norm.endsWith('.db')) {
-      throw new Error(`Local database found in ${source}: ${norm}`);
-    }
-    if (/\.test\.[^/]+$/.test(norm)) {
-      throw new Error(`Test file found in ${source}: ${norm}`);
-    }
-    for (const segment of norm.split('/')) {
-      if (FORBIDDEN_SEGMENTS.includes(segment)) {
-        throw new Error(`Repository-only path found in ${source}: ${norm}`);
-      }
-    }
+  const forbidden = findForbiddenPackagePaths(files);
+  if (forbidden.length > 0) {
+    throw new Error(
+      `Forbidden package path found in ${source}: ${forbidden.join(', ')}`,
+    );
   }
 }
 

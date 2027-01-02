@@ -23,17 +23,20 @@ import {
 import {normalizeAndLogError} from './core/error-utils';
 import {isHarnessInstalled} from './core/harness-availability';
 import {loadCachedPricing, syncPricingIfNeeded} from './core/pricing-sync';
+import {resolveProjectFilterInput} from './core/project-utils';
 import {computeUsageSummary, type UsageSummary} from './core/statistics';
 import {DatabaseManager} from './database/manager';
 import {initializeDatabase} from './database/schema';
 import {CCUsageExporter} from './exporters/ccusage';
 import {JSONExporter} from './exporters/json';
+import {AntigravityAdapter} from './providers/antigravity';
 import {
   CCUsageAdapter,
   CCUsageExportSchema,
   convertCcUsageExportToMessages,
 } from './providers/ccusage';
 import {CodexAdapter} from './providers/codex';
+import {MistralVibeAdapter} from './providers/mistral-vibe';
 import {OhMyPiAdapter} from './providers/oh-my-pi';
 import {OpenCodeAdapter} from './providers/opencode';
 
@@ -43,7 +46,14 @@ const program = new Command();
 
 const DEFAULT_DB_PATH = join(homedir(), '.agent-exporter.db');
 
-const HARNESS_NAMES = ['opencode', 'ccusage', 'codex', 'oh-my-pi'] as const;
+const HARNESS_NAMES = [
+  'opencode',
+  'antigravity',
+  'ccusage',
+  'codex',
+  'oh-my-pi',
+  'mistral-vibe',
+] as const;
 
 type HarnessName = (typeof HARNESS_NAMES)[number];
 type ProviderOption = HarnessName | 'all';
@@ -71,6 +81,7 @@ type JsonCommandOptions = ExportCommandOptions;
 
 interface StatsCommandOptions extends DatabaseOption {
   readonly provider?: string;
+  readonly project?: string;
   readonly useRawLabels?: boolean;
   readonly showHidden?: boolean;
 }
@@ -82,9 +93,11 @@ interface RangeCommandOptions extends StatsCommandOptions {
 
 const createProviderAdapter: Record<HarnessName, () => ProviderAdapter> = {
   opencode: () => new OpenCodeAdapter(),
+  antigravity: () => new AntigravityAdapter(),
   ccusage: () => new CCUsageAdapter(),
   codex: () => new CodexAdapter(),
   'oh-my-pi': () => new OhMyPiAdapter(),
+  'mistral-vibe': () => new MistralVibeAdapter(),
 };
 
 const logError = (context: string, value: unknown): void => {
@@ -165,11 +178,13 @@ const loadUsageSummary = (
   startDate: string,
   endDate: string,
   provider?: string,
+  project?: string,
 ): UsageSummary => {
   const messages = dbManager.getMessagesByDateRange(
     startDate,
     endDate,
     provider,
+    project,
   );
   const dailyUsage = aggregateMessagesByDailyUsage(messages);
   const normalizedDailyUsage = fillMissingDates(dailyUsage, startDate, endDate);
@@ -211,6 +226,7 @@ const transformUsageEntriesToMessages = (
     const message: UnifiedMessage = {
       id: `${adapter.name}-${entry.provider}-${entry.date}-${entry.model}`,
       sessionId: `${adapter.name}-session-${entry.date}`,
+      harness: entry.harness ?? adapter.name,
       provider: entry.provider,
       model: entry.model,
       inputTokens: entry.inputTokens,
@@ -254,9 +270,11 @@ const harnessCommand = program
     `
 Supported harnesses (disabled by default):
   opencode
+  antigravity
   ccusage
   codex
   oh-my-pi
+  mistral-vibe
 
 Harness state is stored in the selected database.
 
@@ -309,7 +327,7 @@ program
   .description('Sync data from providers to database')
   .option(
     '-p, --provider <provider>',
-    'Provider to sync (opencode, ccusage, codex, oh-my-pi, or all)',
+    'Provider to sync (opencode, antigravity, ccusage, codex, oh-my-pi, mistral-vibe, or all)',
     'all',
   )
   .option('-d, --db <path>', 'Database path', DEFAULT_DB_PATH)
@@ -579,15 +597,23 @@ async function displayStats(
   useRawLabels = false,
   showHidden = false,
   provider?: string,
+  project?: string,
 ): Promise<void> {
   let dbManager: DatabaseManager | undefined;
 
   try {
     const db = initializeDatabase(dbPath);
     dbManager = new DatabaseManager(db);
+    const projectFilter = resolveProjectFilterInput(project, process.cwd());
 
     const rangeDescription = getDateRangeDescription(startDate, endDate);
-    const summary = loadUsageSummary(dbManager, startDate, endDate, provider);
+    const summary = loadUsageSummary(
+      dbManager,
+      startDate,
+      endDate,
+      provider,
+      projectFilter,
+    );
 
     const {StatsApp} = await import('./ui/stats-app');
     const {render} = await import('ink');
@@ -598,6 +624,7 @@ async function displayStats(
         rangeDescription,
         useRawLabels,
         showHidden,
+        projectFilter,
       }),
     );
 
@@ -619,18 +646,14 @@ async function displayDashboard(
   dbPath: string,
   useRawLabels = false,
   provider?: string,
+  project?: string,
 ): Promise<void> {
   let dbManager: DatabaseManager | undefined;
-
-  if (process.stdout.isTTY) {
-    process.stdout.write('\x1B[2J\x1B[3J\x1B[H');
-  } else {
-    console.clear();
-  }
 
   try {
     const db = initializeDatabase(dbPath);
     dbManager = new DatabaseManager(db);
+    const projectFilter = resolveProjectFilterInput(project, process.cwd());
 
     let currentPeriod: TimePeriod = 'daily';
     let currentStartDate = startDate;
@@ -653,7 +676,10 @@ async function displayDashboard(
         currentStartDate,
         direction,
       );
-      const dateBounds = dbManager?.getMessageDateBounds(provider);
+      const dateBounds = dbManager?.getMessageDateBounds(
+        provider,
+        projectFilter,
+      );
 
       if (
         !dateBounds ||
@@ -674,8 +700,11 @@ async function displayDashboard(
 
     const updateTerminalTitle = (): void => {
       if (process.stdout.isTTY) {
+        const projectLabel = projectFilter
+          ? ` - Project: ${projectFilter}`
+          : '';
         process.stdout.write(
-          `\x1B]0;Agent Exporter Live (${getCurrentRangeDescription()})\x07`,
+          `\x1B]0;Agent Exporter Live (${getCurrentRangeDescription()}${projectLabel})\x07`,
         );
       }
     };
@@ -740,7 +769,10 @@ async function displayDashboard(
 
       await syncFromProviders(refreshIntervalSeconds, isManualRefresh);
 
-      const dateBounds = dbManager.getMessageDateBounds(provider);
+      const dateBounds = dbManager.getMessageDateBounds(
+        provider,
+        projectFilter,
+      );
       const canNavigatePrevious = Boolean(
         dateBounds && currentStartDate > dateBounds.earliest,
       );
@@ -753,6 +785,7 @@ async function displayDashboard(
         currentStartDate,
         currentEndDate,
         provider,
+        projectFilter,
       );
       return {
         summary,
@@ -767,19 +800,36 @@ async function displayDashboard(
     const {DashboardContainer} = await import('./ui/DashboardContainer');
     const {render} = await import('ink');
 
+    const clearHolder: {clear?: () => void} = {};
+
     const renderResult = render(
       React.createElement(DashboardContainer, {
         getRangeDescription: getCurrentRangeDescription,
         useRawLabels,
+        projectFilter,
         fetchData: fetchDashboardData,
         onPeriodChange: updatePeriod,
         onPeriodNavigate: navigatePeriod,
         currentPeriod,
+        onClearScreen: () => {
+          clearHolder.clear?.();
+        },
         onExit: () => {
           // Clean up will happen in finally block
         },
       }),
+      {
+        alternateScreen: true,
+        incrementalRendering: true,
+      },
     );
+
+    clearHolder.clear = () => {
+      renderResult.clear();
+      if (process.stdout.isTTY) {
+        process.stdout.write('\x1B[?2026h\x1B[2J\x1B[H\x1B[?2026l');
+      }
+    };
 
     await renderResult.waitUntilExit();
   } catch (error: unknown) {
@@ -795,6 +845,7 @@ program
   .description('Launch interactive live view with real-time updates')
   .option('-d, --db <path>', 'Database path', DEFAULT_DB_PATH)
   .option('-p, --provider <provider>', 'Filter usage by provider')
+  .option('--project <project>', 'Filter usage by project path or name')
   .option(
     '--use-raw-labels',
     'Display raw model identifiers instead of friendly labels',
@@ -807,6 +858,7 @@ program
       options.db,
       Boolean(options.useRawLabels),
       options.provider,
+      options.project,
     );
   });
 
@@ -843,6 +895,7 @@ for (const {period, description, label} of PERIOD_COMMANDS) {
     .description(description)
     .option('-d, --db <path>', 'Database path', DEFAULT_DB_PATH)
     .option('-p, --provider <provider>', 'Filter usage by provider')
+    .option('--project <project>', 'Filter usage by project path or name')
     .option(
       '--use-raw-labels',
       'Display raw model identifiers instead of friendly labels',
@@ -858,6 +911,7 @@ for (const {period, description, label} of PERIOD_COMMANDS) {
         Boolean(options.useRawLabels),
         Boolean(options.showHidden),
         options.provider,
+        options.project,
       );
     });
 }
@@ -869,6 +923,7 @@ program
   .requiredOption('-e, --end <date>', 'End date (YYYY-MM-DD)')
   .option('-d, --db <path>', 'Database path', DEFAULT_DB_PATH)
   .option('-p, --provider <provider>', 'Filter usage by provider')
+  .option('--project <project>', 'Filter usage by project path or name')
   .option(
     '--use-raw-labels',
     'Display raw model identifiers instead of friendly labels',
@@ -889,6 +944,7 @@ program
       Boolean(options.useRawLabels),
       Boolean(options.showHidden),
       options.provider,
+      options.project,
     );
   });
 program.parse();

@@ -260,6 +260,7 @@ export const convertCcUsageExportToMessages = (
     return {
       id: messageId,
       sessionId,
+      harness: 'ccusage',
       provider: item.provider,
       model: item.model,
       inputTokens: item.inputTokens,
@@ -279,6 +280,7 @@ export const convertCcUsageExportToUsageEntries = (
 ): UsageEntry[] => {
   return collectNormalizedBreakdowns(ccusageData).map((item) => ({
     date: item.date,
+    harness: 'ccusage',
     provider: item.provider,
     model: item.model,
     inputTokens: item.inputTokens,

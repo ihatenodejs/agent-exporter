@@ -1,4 +1,4 @@
-import {mkdtemp, rm, writeFile} from 'node:fs/promises';
+import {mkdtemp, rm, symlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
@@ -32,7 +32,7 @@ function baseManifest(): Record<string, unknown> {
     preparedPackageVersion: '1.1.0',
     packageJsonHash: hexDigest('a'),
     releaseNotesHash: hexDigest('b'),
-    changelogHash: hexDigest('c'),
+    changelogHash: hexDigest('b'),
     runId: '1234567890',
     runAttempt: '1',
     targets: [...RELEASE_MANIFEST_TARGETS],
@@ -91,6 +91,46 @@ async function createArtifactDirectory(): Promise<string> {
   return directory;
 }
 
+interface SeedArtifact {
+  readonly contents: Buffer;
+  readonly kind: string;
+  readonly relativePath: string;
+  readonly sriSha512?: string;
+}
+
+async function seedArtifacts(
+  directory: string,
+  artifacts: readonly SeedArtifact[],
+): Promise<Record<string, unknown>> {
+  const files: Record<string, unknown>[] = [];
+  let notesDigest: string | undefined;
+  for (const artifact of artifacts) {
+    await writeFile(join(directory, artifact.relativePath), artifact.contents);
+    const sha256 = sha256Hex(artifact.contents);
+    if (artifact.kind === 'release-notes') {
+      notesDigest = sha256;
+    }
+    files.push({
+      relativePath: artifact.relativePath,
+      byteLength: artifact.contents.byteLength,
+      sha256,
+      ...(artifact.sriSha512 === undefined
+        ? artifact.kind === 'npm-tarball'
+          ? {sriSha512: sriSha512Hex(artifact.contents)}
+          : {}
+        : {sriSha512: artifact.sriSha512}),
+      kind: artifact.kind,
+    });
+  }
+  return mutated((manifest) => {
+    manifest.files = files;
+    if (notesDigest !== undefined) {
+      manifest.releaseNotesHash = notesDigest;
+      manifest.changelogHash = notesDigest;
+    }
+  });
+}
+
 afterAll(async () => {
   for (const directory of temporaryDirectories) {
     await rm(directory, {recursive: true, force: true});
@@ -118,6 +158,32 @@ describe('validateReleaseManifest', () => {
       }),
     );
     expect(result.ok).toBe(true);
+  });
+
+  test('rejects a prerelease version on the stable channel', async () => {
+    const result = await validateReleaseManifest(
+      mutated((manifest) => {
+        manifest.version = '1.1.0-dev.1';
+        manifest.tag = 'v1.1.0-dev.1';
+        manifest.preparedPackageVersion = '1.1.0-dev.1';
+      }),
+    );
+    expect(result.ok).toBe(false);
+    const message = result.errors.join('\n');
+    expect(message).toContain('channel "stable"');
+    expect(message).toContain('"1.1.0-dev.1"');
+  });
+
+  test('rejects a stable version on the dev channel', async () => {
+    const result = await validateReleaseManifest(
+      mutated((manifest) => {
+        manifest.channel = 'dev';
+      }),
+    );
+    expect(result.ok).toBe(false);
+    const message = result.errors.join('\n');
+    expect(message).toContain('channel "dev"');
+    expect(message).toContain('"1.1.0"');
   });
 
   test('accepts expectations that match', async () => {
@@ -369,24 +435,23 @@ describe('validateReleaseManifest', () => {
 describe('validateReleaseManifest file verification', () => {
   test('accepts a manifest that matches the artifact directory', async () => {
     const directory = await createArtifactDirectory();
-    const payloads = new Map([
-      ['agent-exporter-1.1.0.tgz', 'tarball-bytes'],
-      ['SHA256SUMS', 'checksums'],
-    ]);
-    for (const [relativePath, contents] of payloads) {
-      await writeFile(join(directory, relativePath), contents, 'utf8');
-    }
-    const manifest = baseManifest();
-    manifest.files = [...payloads].map(([relativePath, contents]) => {
-      const bytes = Buffer.from(contents, 'utf8');
-      return {
-        relativePath,
-        byteLength: bytes.byteLength,
-        sha256: sha256Hex(bytes),
-        sriSha512: sriSha512Hex(bytes),
+    const manifest = await seedArtifacts(directory, [
+      {
+        contents: Buffer.from('tarball-bytes', 'utf8'),
+        kind: 'npm-tarball',
+        relativePath: 'agent-exporter-1.1.0.tgz',
+      },
+      {
+        contents: Buffer.from('release-notes', 'utf8'),
+        kind: 'release-notes',
+        relativePath: 'RELEASE_NOTES.md',
+      },
+      {
+        contents: Buffer.from('checksums', 'utf8'),
         kind: 'checksums',
-      };
-    });
+        relativePath: 'SHA256SUMS',
+      },
+    ]);
 
     const result = await validateReleaseManifest(manifest, {directory});
     expect(result.errors).toEqual([]);
@@ -395,18 +460,19 @@ describe('validateReleaseManifest file verification', () => {
 
   test('rejects tampered file contents', async () => {
     const directory = await createArtifactDirectory();
-    const original = Buffer.from('tarball-bytes', 'utf8');
+    const manifest = await seedArtifacts(directory, [
+      {
+        contents: Buffer.from('tarball-bytes', 'utf8'),
+        kind: 'npm-tarball',
+        relativePath: 'agent.tgz',
+      },
+      {
+        contents: Buffer.from('release-notes', 'utf8'),
+        kind: 'release-notes',
+        relativePath: 'RELEASE_NOTES.md',
+      },
+    ]);
     await writeFile(join(directory, 'agent.tgz'), 'tampered-bytes', 'utf8');
-    const manifest = mutated((manifest) => {
-      manifest.files = [
-        {
-          relativePath: 'agent.tgz',
-          byteLength: original.byteLength,
-          sha256: sha256Hex(original),
-          kind: 'npm-tarball',
-        },
-      ];
-    });
 
     const result = await validateReleaseManifest(manifest, {directory});
     expect(result.ok).toBe(false);
@@ -416,17 +482,14 @@ describe('validateReleaseManifest file verification', () => {
   test('rejects a byte length that does not match the file', async () => {
     const directory = await createArtifactDirectory();
     const contents = Buffer.from('short', 'utf8');
-    await writeFile(join(directory, 'notes.md'), contents, 'utf8');
-    const manifest = mutated((manifest) => {
-      manifest.files = [
-        {
-          relativePath: 'notes.md',
-          byteLength: contents.byteLength + 10,
-          sha256: sha256Hex(contents),
-          kind: 'release-notes',
-        },
-      ];
-    });
+    const manifest = await seedArtifacts(directory, [
+      {
+        contents,
+        kind: 'release-notes',
+        relativePath: 'notes.md',
+      },
+    ]);
+    firstFile(manifest).byteLength = contents.byteLength + 10;
 
     const result = await validateReleaseManifest(manifest, {directory});
     expect(result.ok).toBe(false);
@@ -440,6 +503,123 @@ describe('validateReleaseManifest file verification', () => {
     expect(result.errors.join('\n')).toContain(
       'agent-exporter-1.1.0.tgz is missing from artifact directory',
     );
+  });
+
+  test('rejects a top-level notes hash that does not match the notes artifact', async () => {
+    const directory = await createArtifactDirectory();
+    const manifest = await seedArtifacts(directory, [
+      {
+        contents: Buffer.from('tarball-bytes', 'utf8'),
+        kind: 'npm-tarball',
+        relativePath: 'agent-exporter-1.1.0.tgz',
+      },
+      {
+        contents: Buffer.from('release-notes', 'utf8'),
+        kind: 'release-notes',
+        relativePath: 'RELEASE_NOTES.md',
+      },
+    ]);
+    manifest.releaseNotesHash = hexDigest('f');
+    manifest.changelogHash = hexDigest('f');
+
+    const result = await validateReleaseManifest(manifest, {directory});
+    expect(result.ok).toBe(false);
+    const message = result.errors.join('\n');
+    expect(message).toContain(
+      'release-notes artifact RELEASE_NOTES.md has sha256',
+    );
+    expect(message).toContain('releaseNotesHash');
+  });
+
+  test('rejects a changelog hash that differs from the notes hash', async () => {
+    const directory = await createArtifactDirectory();
+    const manifest = await seedArtifacts(directory, [
+      {
+        contents: Buffer.from('release-notes', 'utf8'),
+        kind: 'release-notes',
+        relativePath: 'RELEASE_NOTES.md',
+      },
+    ]);
+    manifest.changelogHash = hexDigest('d');
+
+    const result = await validateReleaseManifest(manifest, {directory});
+    expect(result.ok).toBe(false);
+    expect(result.errors.join('\n')).toContain('must match releaseNotesHash');
+  });
+
+  test('rejects an SRI digest that does not match the artifact', async () => {
+    const directory = await createArtifactDirectory();
+    const manifest = await seedArtifacts(directory, [
+      {
+        contents: Buffer.from('tarball-bytes', 'utf8'),
+        kind: 'npm-tarball',
+        relativePath: 'agent-exporter-1.1.0.tgz',
+      },
+      {
+        contents: Buffer.from('release-notes', 'utf8'),
+        kind: 'release-notes',
+        relativePath: 'RELEASE_NOTES.md',
+      },
+    ]);
+    firstFile(manifest).sriSha512 = 'sha512-d3Jvbmc=';
+    const result = await validateReleaseManifest(manifest, {directory});
+    expect(result.ok).toBe(false);
+    expect(result.errors.join('\n')).toContain('has SRI');
+  });
+
+  test('requires the npm tarball entry to declare an SRI digest', async () => {
+    const directory = await createArtifactDirectory();
+    const manifest = await seedArtifacts(directory, [
+      {
+        contents: Buffer.from('tarball-bytes', 'utf8'),
+        kind: 'npm-tarball',
+        relativePath: 'agent-exporter-1.1.0.tgz',
+      },
+      {
+        contents: Buffer.from('release-notes', 'utf8'),
+        kind: 'release-notes',
+        relativePath: 'RELEASE_NOTES.md',
+      },
+    ]);
+    delete firstFile(manifest).sriSha512;
+
+    const result = await validateReleaseManifest(manifest, {directory});
+    expect(result.ok).toBe(false);
+    expect(result.errors.join('\n')).toContain('must declare sriSha512');
+  });
+
+  test('rejects an artifact symlink that resolves outside the directory', async () => {
+    const directory = await createArtifactDirectory();
+    const outsideDirectory = await createArtifactDirectory();
+    const notes = Buffer.from('release-notes', 'utf8');
+    const outsideBytes = Buffer.from('outside-bytes', 'utf8');
+    await writeFile(join(directory, 'RELEASE_NOTES.md'), notes);
+    const outsidePath = join(outsideDirectory, 'outside.bin');
+    await writeFile(outsidePath, outsideBytes);
+    await symlink(outsidePath, join(directory, 'linked.bin'));
+
+    const manifest = mutated((manifest) => {
+      manifest.files = [
+        {
+          relativePath: 'RELEASE_NOTES.md',
+          byteLength: notes.byteLength,
+          sha256: sha256Hex(notes),
+          kind: 'release-notes',
+        },
+        {
+          relativePath: 'linked.bin',
+          byteLength: outsideBytes.byteLength,
+          sha256: sha256Hex(outsideBytes),
+          kind: 'checksums',
+        },
+      ];
+      manifest.releaseNotesHash = sha256Hex(notes);
+      manifest.changelogHash = sha256Hex(notes);
+    });
+
+    const result = await validateReleaseManifest(manifest, {directory});
+    expect(result.ok).toBe(false);
+    expect(result.errors.join('\n')).toContain('resolves outside');
   });
 });
 

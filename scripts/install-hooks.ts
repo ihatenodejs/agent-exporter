@@ -60,6 +60,7 @@ interface GitResult {
 function runGit(args: readonly string[], cwd: string): GitResult {
   const result = Bun.spawnSync(['git', ...args], {
     cwd,
+    env: process.env,
     stdin: 'ignore',
     stdout: 'pipe',
     stderr: 'pipe',
@@ -112,16 +113,27 @@ export async function inspectRepository(
   };
 }
 
-export function readConfiguredHooksPath(rootDir: string): string | undefined {
-  const result = runGit(
-    ['config', '--local', '--get', 'core.hooksPath'],
-    rootDir,
-  );
+function readGitConfigValue(
+  args: readonly string[],
+  rootDir: string,
+): string | undefined {
+  const result = runGit(args, rootDir);
   if (result.exitCode !== 0) {
     return undefined;
   }
   const value = result.stdout.trim();
   return value.length > 0 ? value : undefined;
+}
+
+export function readConfiguredHooksPath(rootDir: string): string | undefined {
+  return readGitConfigValue(
+    ['config', '--local', '--get', 'core.hooksPath'],
+    rootDir,
+  );
+}
+
+export function readEffectiveHooksPath(rootDir: string): string | undefined {
+  return readGitConfigValue(['config', '--get', 'core.hooksPath'], rootDir);
 }
 
 export async function installHooks(
@@ -169,19 +181,24 @@ export async function installHooks(
     };
   }
 
-  const current = readConfiguredHooksPath(options.rootDir);
-  if (current === HOOKS_DIRECTORY) {
+  const localHooksPath = readConfiguredHooksPath(options.rootDir);
+  if (localHooksPath === HOOKS_DIRECTORY) {
     return {
       status: 'already-installed',
       message: `core.hooksPath already points at ${HOOKS_DIRECTORY}`,
-      hooksPath: current,
+      hooksPath: localHooksPath,
     };
   }
-  if (current !== undefined && options.force !== true) {
+  const effectiveHooksPath = readEffectiveHooksPath(options.rootDir);
+  if (
+    effectiveHooksPath !== undefined &&
+    effectiveHooksPath !== HOOKS_DIRECTORY &&
+    options.force !== true
+  ) {
     return {
       status: 'conflict',
-      message: `core.hooksPath is already set to "${current}"; leaving it untouched (rerun with --force to replace it)`,
-      hooksPath: current,
+      message: `core.hooksPath is already set to "${effectiveHooksPath}"; leaving it untouched (rerun with --force to replace it)`,
+      hooksPath: effectiveHooksPath,
     };
   }
 

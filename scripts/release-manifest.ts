@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
-import {readFile} from 'node:fs/promises';
-import {join, posix} from 'node:path';
+import {readFile, realpath} from 'node:fs/promises';
+import {isAbsolute, join, posix, relative} from 'node:path';
 
 /**
  * Machine-readable release manifest, schema version 1.
@@ -115,6 +115,8 @@ const FILE_KEYS = [
 const TOOLCHAIN_KEYS = ['bun', 'node', 'npm'] as const;
 
 const SEMVER_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+const STABLE_VERSION_PATTERN = /^\d+\.\d+\.\d+$/;
+const DEV_VERSION_PATTERN = /^\d+\.\d+\.\d+-dev\.\d+$/;
 const REPOSITORY_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
 const SOURCE_SHA_PATTERN = /^[0-9a-f]{40}$/;
@@ -454,6 +456,19 @@ export function parseReleaseManifest(
 
   const version = readString(record, 'version', 'manifest', errors);
   checkPattern(version, SEMVER_PATTERN, 'version', 'a semver version', errors);
+  if (version !== undefined && (channel === 'stable' || channel === 'dev')) {
+    const pattern =
+      channel === 'stable' ? STABLE_VERSION_PATTERN : DEV_VERSION_PATTERN;
+    if (!pattern.test(version)) {
+      const expectation =
+        channel === 'stable'
+          ? 'a stable MAJOR.MINOR.PATCH version'
+          : 'a dev MAJOR.MINOR.PATCH-dev.N version';
+      errors.push(
+        `channel "${channel}" requires ${expectation}, found version "${version}"`,
+      );
+    }
+  }
 
   const tag = readString(record, 'tag', 'manifest', errors);
   if (tag !== undefined && version !== undefined && tag !== `v${version}`) {
@@ -646,10 +661,41 @@ async function checkFilesOnDisk(
   directory: string,
   errors: string[],
 ): Promise<void> {
+  const resolvedDirectory = await realpath(directory).catch(() => undefined);
+  if (resolvedDirectory === undefined) {
+    errors.push(`artifact directory "${directory}" is missing`);
+    return;
+  }
+
+  let notesArtifactCount = 0;
   for (const file of manifest.files) {
+    if (file.kind === 'release-notes') {
+      notesArtifactCount += 1;
+    }
+    if (file.kind === 'npm-tarball' && file.sriSha512 === undefined) {
+      errors.push(`${file.relativePath} (npm-tarball) must declare sriSha512`);
+    }
+
+    const resolvedTarget = await realpath(
+      join(resolvedDirectory, file.relativePath),
+    ).catch(() => undefined);
+    if (resolvedTarget === undefined) {
+      errors.push(
+        `${file.relativePath} is missing from artifact directory "${directory}"`,
+      );
+      continue;
+    }
+    const targetRelative = relative(resolvedDirectory, resolvedTarget);
+    if (targetRelative.startsWith('..') || isAbsolute(targetRelative)) {
+      errors.push(
+        `${file.relativePath} resolves outside the artifact directory "${directory}"`,
+      );
+      continue;
+    }
+
     let contents: Buffer;
     try {
-      contents = await readFile(join(directory, file.relativePath));
+      contents = await readFile(resolvedTarget);
     } catch {
       errors.push(
         `${file.relativePath} is missing from artifact directory "${directory}"`,
@@ -667,6 +713,32 @@ async function checkFilesOnDisk(
         `${file.relativePath} has sha256 ${digest}, manifest says ${file.sha256}`,
       );
     }
+    if (file.sriSha512 !== undefined) {
+      const sri = sriSha512Hex(contents);
+      if (sri !== file.sriSha512) {
+        errors.push(
+          `${file.relativePath} has SRI ${sri}, manifest says ${file.sriSha512}`,
+        );
+      }
+    }
+    if (file.kind === 'release-notes') {
+      if (digest !== manifest.releaseNotesHash) {
+        errors.push(
+          `release-notes artifact ${file.relativePath} has sha256 ${digest}, while releaseNotesHash is ${manifest.releaseNotesHash}`,
+        );
+      }
+    }
+  }
+
+  if (notesArtifactCount === 0) {
+    errors.push(
+      'manifest lists no release-notes artifact to bind releaseNotesHash',
+    );
+  }
+  if (manifest.changelogHash !== manifest.releaseNotesHash) {
+    errors.push(
+      `changelogHash "${manifest.changelogHash}" must match releaseNotesHash "${manifest.releaseNotesHash}"`,
+    );
   }
 }
 
