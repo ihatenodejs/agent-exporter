@@ -13,6 +13,10 @@ import {
 import {tmpdir} from 'node:os';
 import {isAbsolute, join, resolve} from 'node:path';
 
+import {
+  findForbiddenPackagePaths as findForbiddenPackagePathMatches,
+  isForbiddenPackagePath,
+} from './package-privacy';
 import {isReleaseChannel} from './release-config';
 import {
   RELEASE_MANIFEST_SCHEMA_VERSION,
@@ -47,7 +51,6 @@ export const COMPAT_ALIAS_TARGET = 'linux-x64';
 
 const SEMVER_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const SOURCE_SHA_PATTERN = /^[0-9a-f]{40}$/;
-const TEST_FILE_PATTERN = /\.test\.[^/]+$/;
 const CHECKSUM_LINE_PATTERN = /^([0-9a-f]{64})\s{1,2}(\S.*)$/;
 const VERSION_OUTPUT_PATTERN = /\d+\.\d+\.\d+/;
 
@@ -64,21 +67,6 @@ export const REQUIRED_PACKAGE_FILES: readonly string[] = [
   'README.md',
   'package.json',
   'src/cli.ts',
-];
-
-const SKIPPED_SOURCE_DIRECTORIES: ReadonlySet<string> = new Set([
-  '__fixtures__',
-  '__tests__',
-  'dist',
-]);
-
-/** Repository-only path segments that must never ship in the npm package. */
-const FORBIDDEN_PACKAGE_SEGMENTS: readonly string[] = [
-  '__fixtures__',
-  '__tests__',
-  'dist',
-  'plans',
-  'release-tooling',
 ];
 
 export interface CommandResult {
@@ -409,21 +397,7 @@ function assertReleaseVersion(version: string, label: string): void {
 export function findForbiddenPackagePaths(
   paths: readonly string[],
 ): readonly string[] {
-  const findings: string[] = [];
-  for (const path of paths) {
-    const normalized = toPosixPath(path).replace(/^\.\//, '');
-    const segments = normalized.split('/');
-    if (
-      segments.some((segment) => FORBIDDEN_PACKAGE_SEGMENTS.includes(segment))
-    ) {
-      findings.push(normalized);
-      continue;
-    }
-    if (TEST_FILE_PATTERN.test(normalized) || normalized.endsWith('.db')) {
-      findings.push(normalized);
-    }
-  }
-  return findings;
+  return findForbiddenPackagePathMatches(paths);
 }
 
 export function findMissingPackageFiles(
@@ -487,7 +461,7 @@ async function copySourceTree(
   await mkdir(destinationDir, {recursive: true});
   for (const entry of await readdir(sourceDir, {withFileTypes: true})) {
     if (entry.isDirectory()) {
-      if (SKIPPED_SOURCE_DIRECTORIES.has(entry.name)) {
+      if (isForbiddenPackagePath(entry.name)) {
         continue;
       }
       await copySourceTree(
@@ -499,7 +473,7 @@ async function copySourceTree(
     if (!entry.isFile()) {
       continue;
     }
-    if (TEST_FILE_PATTERN.test(entry.name) || entry.name.endsWith('.db')) {
+    if (isForbiddenPackagePath(entry.name)) {
       continue;
     }
     await copyFile(
@@ -558,119 +532,133 @@ function parsePackOutput(stdout: string): {
 /**
  * Pack the npm source package exactly once.
  *
- * The version bump happens in a staging copy, never in the checkout, and the
- * resulting tarball is both validated against its own pack manifest and
- * re-read from disk so a lying manifest cannot slip past.
+ * The version bump happens in a fresh staging copy under a per-invocation run
+ * directory, never in the checkout or a reused stage, and the resulting
+ * tarball is both validated against its own pack manifest and re-read from
+ * disk so a lying manifest cannot slip past.
  */
 export async function prepareNpmTarball(
   options: PrepareNpmTarballOptions,
+): Promise<PreparedTarball> {
+  const ownedWorkDir = options.workDir === undefined;
+  let workDir: string | undefined;
+  let runDir: string | undefined;
+  try {
+    workDir =
+      options.workDir === undefined
+        ? await mkdtemp(join(tmpdir(), 'agent-exporter-npm-'))
+        : resolve(options.workDir);
+    await mkdir(workDir, {recursive: true});
+    runDir = await mkdtemp(join(workDir, 'run-'));
+    return await packNpmTarballInRunDir(options, runDir);
+  } finally {
+    if (runDir !== undefined) {
+      await rm(runDir, {recursive: true, force: true});
+    }
+    if (ownedWorkDir && workDir !== undefined) {
+      await rm(workDir, {recursive: true, force: true});
+    }
+  }
+}
+
+async function packNpmTarballInRunDir(
+  options: PrepareNpmTarballOptions,
+  runDir: string,
 ): Promise<PreparedTarball> {
   const run = options.run ?? defaultCommandRunner;
   assertReleaseVersion(options.version, 'version');
   const outputDir = resolve(options.outputDir);
   await mkdir(outputDir, {recursive: true});
 
-  const ownedWorkDir = options.workDir === undefined;
-  const workDir =
-    options.workDir === undefined
-      ? await mkdtemp(join(tmpdir(), 'agent-exporter-npm-'))
-      : resolve(options.workDir);
+  const stageDir = join(runDir, 'stage');
+  await mkdir(stageDir, {recursive: true});
+  await copyPackageSources(options.checkoutDir, stageDir);
 
-  try {
-    const stageDir = join(workDir, 'stage');
-    await mkdir(stageDir, {recursive: true});
-    await copyPackageSources(options.checkoutDir, stageDir);
+  await runChecked(
+    run,
+    [
+      'npm',
+      'version',
+      options.version,
+      '--no-git-tag-version',
+      '--ignore-scripts',
+      '--allow-same-version',
+    ],
+    {cwd: stageDir},
+    'npm version',
+  );
 
-    await runChecked(
-      run,
-      [
-        'npm',
-        'version',
-        options.version,
-        '--no-git-tag-version',
-        '--ignore-scripts',
-        '--allow-same-version',
-      ],
-      {cwd: stageDir},
-      'npm version',
+  const stagedPackage = JSON.parse(
+    await readFile(join(stageDir, 'package.json'), 'utf8'),
+  ) as {name?: string; version?: string};
+  if (stagedPackage.name !== NPM_PACKAGE_NAME) {
+    throw new Error(
+      `unexpected staged package name: "${stagedPackage.name ?? ''}"`,
     );
-
-    const stagedPackage = JSON.parse(
-      await readFile(join(stageDir, 'package.json'), 'utf8'),
-    ) as {name?: string; version?: string};
-    if (stagedPackage.name !== NPM_PACKAGE_NAME) {
-      throw new Error(
-        `unexpected staged package name: "${stagedPackage.name ?? ''}"`,
-      );
-    }
-    if (stagedPackage.version !== options.version) {
-      throw new Error(
-        `staged package version is "${stagedPackage.version ?? ''}", expected "${options.version}"`,
-      );
-    }
-
-    const packResult = await runChecked(
-      run,
-      [
-        'npm',
-        'pack',
-        '--ignore-scripts',
-        '--json',
-        '--pack-destination',
-        outputDir,
-      ],
-      {cwd: stageDir},
-      'npm pack',
-    );
-    const packEntry = parsePackOutput(packResult.stdout);
-    const expectedFileName = `${NPM_PACKAGE_NAME}-${options.version}.tgz`;
-    if (packEntry.filename !== expectedFileName) {
-      throw new Error(
-        `npm pack produced "${packEntry.filename}", expected "${expectedFileName}"`,
-      );
-    }
-
-    const tarballPath = join(outputDir, packEntry.filename);
-    assertPackageContents(packEntry.files, 'npm pack manifest');
-
-    // Re-read the produced tarball: the pack manifest is a claim, not proof.
-    const extractionDir = join(workDir, 'tarball');
-    await mkdir(extractionDir, {recursive: true});
-    await runChecked(
-      run,
-      ['tar', '-xzf', tarballPath, '-C', extractionDir],
-      {cwd: extractionDir},
-      'tar extraction',
-    );
-    const extractedRoot = join(extractionDir, 'package');
-    const extractedEntries = await readdir(extractedRoot, {recursive: true});
-    const extractedFiles = extractedEntries.map((entry) => toPosixPath(entry));
-    assertPackageContents(extractedFiles, 'npm tarball');
-    const tarballPackage = JSON.parse(
-      await readFile(join(extractedRoot, 'package.json'), 'utf8'),
-    ) as {version?: string};
-    if (tarballPackage.version !== options.version) {
-      throw new Error(
-        `tarball package version is "${tarballPackage.version ?? ''}", expected "${options.version}"`,
-      );
-    }
-
-    const contents = await readFile(tarballPath);
-    return {
-      byteLength: contents.byteLength,
-      files: packEntry.files,
-      packageName: NPM_PACKAGE_NAME,
-      packageVersion: options.version,
-      relativePath: packEntry.filename,
-      sha256: sha256Hex(contents),
-      sriSha512: sriSha512Hex(contents),
-      tarballPath,
-    };
-  } finally {
-    if (ownedWorkDir) {
-      await rm(workDir, {recursive: true, force: true});
-    }
   }
+  if (stagedPackage.version !== options.version) {
+    throw new Error(
+      `staged package version is "${stagedPackage.version ?? ''}", expected "${options.version}"`,
+    );
+  }
+
+  const packResult = await runChecked(
+    run,
+    [
+      'npm',
+      'pack',
+      '--ignore-scripts',
+      '--json',
+      '--pack-destination',
+      outputDir,
+    ],
+    {cwd: stageDir},
+    'npm pack',
+  );
+  const packEntry = parsePackOutput(packResult.stdout);
+  const expectedFileName = `${NPM_PACKAGE_NAME}-${options.version}.tgz`;
+  if (packEntry.filename !== expectedFileName) {
+    throw new Error(
+      `npm pack produced "${packEntry.filename}", expected "${expectedFileName}"`,
+    );
+  }
+
+  const tarballPath = join(outputDir, packEntry.filename);
+  assertPackageContents(packEntry.files, 'npm pack manifest');
+
+  // Re-read the produced tarball: the pack manifest is a claim, not proof.
+  const extractionDir = join(runDir, 'tarball');
+  await mkdir(extractionDir, {recursive: true});
+  await runChecked(
+    run,
+    ['tar', '-xzf', tarballPath, '-C', extractionDir],
+    {cwd: extractionDir},
+    'tar extraction',
+  );
+  const extractedRoot = join(extractionDir, 'package');
+  const extractedEntries = await readdir(extractedRoot, {recursive: true});
+  const extractedFiles = extractedEntries.map((entry) => toPosixPath(entry));
+  assertPackageContents(extractedFiles, 'npm tarball');
+  const tarballPackage = JSON.parse(
+    await readFile(join(extractedRoot, 'package.json'), 'utf8'),
+  ) as {version?: string};
+  if (tarballPackage.version !== options.version) {
+    throw new Error(
+      `tarball package version is "${tarballPackage.version ?? ''}", expected "${options.version}"`,
+    );
+  }
+
+  const contents = await readFile(tarballPath);
+  return {
+    byteLength: contents.byteLength,
+    files: packEntry.files,
+    packageName: NPM_PACKAGE_NAME,
+    packageVersion: options.version,
+    relativePath: packEntry.filename,
+    sha256: sha256Hex(contents),
+    sriSha512: sriSha512Hex(contents),
+    tarballPath,
+  };
 }
 
 async function createArchive(
@@ -1195,18 +1183,25 @@ export async function packageRelease(
   const outputDir = resolve(options.outputDir);
   await prepareOutputDirectory(outputDir);
 
-  // One shared work directory keeps the staged binaries alive until the
-  // compatibility alias and the manifest have read them.
-  const ownedWorkDir = options.workDir === undefined;
-  const workDir =
-    options.workDir === undefined
-      ? await mkdtemp(join(tmpdir(), 'agent-exporter-release-'))
-      : resolve(options.workDir);
+  // Every invocation gets a fresh run directory under the work root so stale
+  // stages, extractions, and binaries can never survive into a new release.
+  const ownedWorkRoot = options.workDir === undefined;
+  let workRoot: string | undefined;
+  let runDir: string | undefined;
   try {
-    return await produceReleaseArtifacts(options, run, outputDir, workDir);
+    workRoot =
+      options.workDir === undefined
+        ? await mkdtemp(join(tmpdir(), 'agent-exporter-release-'))
+        : resolve(options.workDir);
+    await mkdir(workRoot, {recursive: true});
+    runDir = await mkdtemp(join(workRoot, 'run-'));
+    return await produceReleaseArtifacts(options, run, outputDir, runDir);
   } finally {
-    if (ownedWorkDir) {
-      await rm(workDir, {recursive: true, force: true});
+    if (runDir !== undefined) {
+      await rm(runDir, {recursive: true, force: true});
+    }
+    if (ownedWorkRoot && workRoot !== undefined) {
+      await rm(workRoot, {recursive: true, force: true});
     }
   }
 }
@@ -1217,13 +1212,13 @@ async function produceReleaseArtifacts(
   outputDir: string,
   workDir: string,
 ): Promise<ReleasePackagingResult> {
-  const npmTarball = await prepareNpmTarball({
+  const npmTarballOptions: PrepareNpmTarballOptions = {
     checkoutDir: options.checkoutDir,
     outputDir,
     version: options.version,
     run,
-    workDir,
-  });
+  };
+  const npmTarball = await packNpmTarballInRunDir(npmTarballOptions, workDir);
 
   // Reuse the bumped staging tree for native compilation so compiled binaries
   // and packageJsonHash match the planned version instead of the unbumped
