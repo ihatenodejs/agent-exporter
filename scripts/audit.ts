@@ -842,7 +842,7 @@ const HYGIENE_CHECKS: readonly HygieneCheck[] = [
         }
       }
       const evaluation = evaluateBunVersionParity({
-        pinnedVersion: pinnedRaw ?? undefined,
+        pinnedVersion: pinnedRaw,
         enginesBun,
         typesBunVersion,
         runtimeVersion: process.env.AUDIT_RUNTIME_VERSION ?? Bun.version,

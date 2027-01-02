@@ -634,7 +634,7 @@ describe('createGateProbe', () => {
     stderr: string;
   }): {calls: string[][]; run: CommandRunner} {
     const calls: string[][] = [];
-    const run: CommandRunner = (command: readonly string[]) => {
+    const run: CommandRunner = (command) => {
       calls.push([...command]);
       return result;
     };
