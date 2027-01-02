@@ -7,9 +7,11 @@ import {afterAll, describe, expect, test} from 'bun:test';
 
 import {
   createGateProbe,
+  defaultCommandRunner,
   normalizeCommitSha,
   parsePromotionArguments,
   promoteRelease,
+  type CommandResult,
   type CommandRunner,
 } from './promote-release';
 import {
@@ -20,7 +22,7 @@ import {
   promotionTargetForChannel,
   type ReleaseChannel,
 } from './release-config';
-import {GATE_CHECK_NAME} from './rulesets';
+import {ACTIONS_INTEGRATION_ID, GATE_CHECK_NAME} from './rulesets';
 
 /**
  * Promotion is exercised against disposable local repositories with a local bare
@@ -469,6 +471,95 @@ describe('promoteRelease', () => {
     expect(fixture.originCommit(RELEASE_STABLE_BRANCH)).toBe(targetBefore);
   });
 
+  test('merges the expected commit SHA rather than the source branch name', async () => {
+    const fixture = await createFixture();
+    fixture.commit('feat: add the export command', 'export.ts', 'export');
+    fixture.push(RELEASE_PRODUCTION_BRANCH);
+    const expectedSha = fixture.head(RELEASE_PRODUCTION_BRANCH);
+    const commands: string[][] = [];
+    const run: CommandRunner = (command, cwd) => {
+      commands.push([...command]);
+      return defaultCommandRunner(command, cwd);
+    };
+
+    const outcome = promoteRelease(
+      {channel: 'stable', expectedSha, repositoryPath: fixture.work},
+      {gate: acceptedGate, run},
+    );
+
+    expect(outcome.pushed).toBe(true);
+    expect(
+      commands.find(
+        (command) => command[0] === 'git' && command[1] === 'merge',
+      ),
+    ).toEqual(['git', 'merge', '--no-edit', expectedSha]);
+  });
+
+  test('rejects a source branch that moves between the initial read and the fetch', async () => {
+    const fixture = await createFixture();
+    fixture.commit('feat: add the export command', 'export.ts', 'export');
+    fixture.push(RELEASE_PRODUCTION_BRANCH);
+    const reviewed = fixture.head(RELEASE_PRODUCTION_BRANCH);
+    fixture.commit('feat: add the costs command', 'costs.ts', 'costs');
+    fixture.push(RELEASE_PRODUCTION_BRANCH);
+    const targetBefore = fixture.originCommit(RELEASE_STABLE_BRANCH);
+
+    expectRejection(
+      () =>
+        promoteRelease(
+          {
+            channel: 'stable',
+            expectedSha: reviewed,
+            repositoryPath: fixture.work,
+          },
+          {
+            gate: acceptedGate,
+            // Report the reviewed head as the remote tip even though the
+            // remote has advanced, simulating a stale read before the fetch.
+            readRemoteRef: (branch: string): string | undefined => {
+              if (branch === RELEASE_PRODUCTION_BRANCH) {
+                return reviewed;
+              }
+              return branch === RELEASE_STABLE_BRANCH
+                ? targetBefore
+                : undefined;
+            },
+          },
+        ),
+      'nothing was merged or pushed',
+    );
+    expect(fixture.originCommit(RELEASE_STABLE_BRANCH)).toBe(targetBefore);
+  });
+
+  test('rejects a fetched source ref that differs from the expected SHA', async () => {
+    const fixture = await createFixture();
+    fixture.commit('feat: add the export command', 'export.ts', 'export');
+    fixture.push(RELEASE_PRODUCTION_BRANCH);
+    const expectedSha = fixture.head(RELEASE_PRODUCTION_BRANCH);
+    const targetBefore = fixture.originCommit(RELEASE_STABLE_BRANCH);
+    const divergent = 'e'.repeat(40);
+    const run: CommandRunner = (command, cwd) => {
+      if (
+        command[0] === 'git' &&
+        command[1] === 'rev-parse' &&
+        command.includes(`refs/remotes/origin/${RELEASE_PRODUCTION_BRANCH}`)
+      ) {
+        return {code: 0, stdout: `${divergent}\n`, stderr: ''};
+      }
+      return defaultCommandRunner(command, cwd);
+    };
+
+    expectRejection(
+      () =>
+        promoteRelease(
+          {channel: 'stable', expectedSha, repositoryPath: fixture.work},
+          {gate: acceptedGate, run},
+        ),
+      `fetched ${divergent} but expected_sha is ${expectedSha}`,
+    );
+    expect(fixture.originCommit(RELEASE_STABLE_BRANCH)).toBe(targetBefore);
+  });
+
   test('only appends to the release branch history', async () => {
     const fixture = await createFixture();
     fixture.commit('feat: add the export command', 'export.ts', 'export');
@@ -510,6 +601,33 @@ describe('promoteRelease', () => {
 });
 
 describe('createGateProbe', () => {
+  function runJqExpression(
+    expression: string,
+    payload: unknown,
+  ): CommandResult {
+    const jq = Bun.which('jq');
+    if (jq === null) {
+      throw new Error(
+        'jq is required to evaluate the gate query, but it was not found on PATH',
+      );
+    }
+    const result = Bun.spawnSync([jq, '-r', expression], {
+      stdin: Buffer.from(JSON.stringify(payload), 'utf8'),
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    if (result.exitCode !== 0) {
+      throw new Error(
+        `jq failed to evaluate the gate query (exit ${result.exitCode}): ${result.stderr.toString().trim()}`,
+      );
+    }
+    return {
+      code: result.exitCode,
+      stdout: result.stdout.toString(),
+      stderr: result.stderr.toString(),
+    };
+  }
+
   function recordingRunner(result: {
     code: number;
     stdout: string;
@@ -536,7 +654,59 @@ describe('createGateProbe', () => {
     expect(calls[0]?.join(' ')).toContain(
       `check-runs?check_name=${encodeURIComponent(GATE_CHECK_NAME)}`,
     );
+    expect(calls[0]?.join(' ')).toContain(`app_id=${ACTIONS_INTEGRATION_ID}`);
+    expect(calls[0]?.join(' ')).toContain(
+      `(.app.id // 0) != ${ACTIONS_INTEGRATION_ID}`,
+    );
     expect(calls[0]?.join(' ')).toContain(`commits/${'a'.repeat(40)}`);
+  });
+
+  test('rejects a same-named success from another app', () => {
+    let expression = '';
+    const payload = {
+      total_count: 1,
+      check_runs: [
+        {
+          app: {id: 9999},
+          conclusion: 'success',
+          name: GATE_CHECK_NAME,
+          status: 'completed',
+        },
+      ],
+    };
+    const run: CommandRunner = (command) => {
+      const jqIndex = command.indexOf('--jq');
+      if (jqIndex < 0) {
+        throw new Error(`gate query did not pass --jq: ${command.join(' ')}`);
+      }
+      const value = command.at(jqIndex + 1);
+      if (value === undefined) {
+        throw new Error(`gate query did not include a jq expression`);
+      }
+      expression = value;
+      return runJqExpression(value, payload);
+    };
+
+    const report = createGateProbe({repository: 'owner/repo', run})(
+      'a'.repeat(40),
+    );
+    expect(report.ok).toBe(false);
+    expect(report.description).toContain('not produced by the Actions app');
+    const appFilter = `(.app.id // 0) != ${ACTIONS_INTEGRATION_ID}`;
+    expect(expression).toContain(appFilter);
+    expect(
+      runJqExpression(expression, {
+        total_count: 1,
+        check_runs: [
+          {
+            app: {id: ACTIONS_INTEGRATION_ID},
+            conclusion: 'success',
+            name: GATE_CHECK_NAME,
+            status: 'completed',
+          },
+        ],
+      }).stdout.trim(),
+    ).toBe('completed/success');
   });
 
   test('rejects an in progress check run', () => {

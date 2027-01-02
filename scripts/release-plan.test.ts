@@ -210,19 +210,61 @@ describe('release engine contract', () => {
     const environment = createPlanningEnvironment({
       PATH: '/usr/bin',
       HOME: '/home/runner',
+      TMPDIR: '/tmp/planner',
+      TEMP: '/tmp/planner',
+      TMP: '/tmp/planner',
       CI: 'true',
-      GITHUB_TOKEN: 'audit:allow-secret',
-      GH_TOKEN: 'audit:allow-secret',
-      NPM_TOKEN: 'audit:allow-secret',
       GITHUB_ACTIONS: 'true',
+      GIT_CREDENTIALS: 'audit:allow-secret',
+      GH_TOKEN: 'audit:allow-secret',
+      GITHUB_TOKEN: 'audit:allow-secret',
+      GL_TOKEN: 'audit:allow-secret',
+      GITLAB_TOKEN: 'audit:allow-secret',
+      BB_TOKEN: 'audit:allow-secret',
+      BB_TOKEN_BASIC_AUTH: 'audit:allow-secret',
+      BITBUCKET_TOKEN: 'audit:allow-secret',
+      BITBUCKET_TOKEN_BASIC_AUTH: 'audit:allow-secret',
+      NPM_TOKEN: 'audit:allow-secret',
+      GIT_ASKPASS: '/usr/local/bin/askpass',
     });
-    expect(environment.PATH).toBe('/usr/bin');
-    expect(environment.HOME).toBe('/home/runner');
-    expect(environment.CI).toBeUndefined();
-    expect(environment.GITHUB_TOKEN).toBeUndefined();
-    expect(environment.GH_TOKEN).toBeUndefined();
-    expect(environment.NPM_TOKEN).toBeUndefined();
-    expect(environment.GITHUB_ACTIONS).toBeUndefined();
+    expect(environment).toEqual({
+      PATH: '/usr/bin',
+      HOME: '/home/runner',
+      TMPDIR: '/tmp/planner',
+      TEMP: '/tmp/planner',
+      TMP: '/tmp/planner',
+    });
+  });
+});
+
+describe('release plan branch guard', () => {
+  test('rejects a dev plan when the stable release branch is checked out', async () => {
+    const fixture = await createFixture();
+    fixture.checkout(RELEASE_STABLE_BRANCH);
+    fixture.commit('feat: add the export command');
+    await expectRejection(
+      planRelease({repositoryPath: fixture.work, channel: 'dev'}),
+      `requested channel "dev" does not match branch "${RELEASE_STABLE_BRANCH}" (channel "stable")`,
+    );
+  });
+
+  test('rejects a non-release branch', async () => {
+    const fixture = await createFixture();
+    fixture.createBranch('feature/not-a-release');
+    await expectRejection(
+      planRelease({repositoryPath: fixture.work, channel: 'stable'}),
+      'requested channel "stable" does not match branch "feature/not-a-release" (channel non-release)',
+    );
+  });
+
+  test('rejects a detached HEAD checkout', async () => {
+    const fixture = await createFixture();
+    fixture.checkout(RELEASE_STABLE_BRANCH);
+    fixture.git(fixture.work, ['checkout', '-q', '--detach', 'HEAD']);
+    await expectRejection(
+      planRelease({repositoryPath: fixture.work, channel: 'stable'}),
+      'detached HEAD',
+    );
   });
 });
 
@@ -351,6 +393,8 @@ describe(`planRelease${engine.installed ? '' : ' (release-tooling is not install
       expect(stable.nextTag).toBeUndefined();
       expect(stable.releaseNotes).toBeUndefined();
 
+      fixture.checkout(RELEASE_DEV_BRANCH);
+      fixture.merge(RELEASE_STABLE_BRANCH);
       const dev = await planRelease({
         repositoryPath: fixture.work,
         channel: 'dev',
@@ -414,22 +458,23 @@ describe(`planRelease${engine.installed ? '' : ' (release-tooling is not install
 
   planTest('leaves the bare origin untouched', async () => {
     const fixture = await createFixture();
-    fixture.checkout(RELEASE_STABLE_BRANCH);
-    fixture.commit('feat: add the export command');
-    fixture.checkout(RELEASE_DEV_BRANCH);
-    fixture.commit('fix: correct the token total');
     const before = fixture.originRefs();
 
+    fixture.checkout(RELEASE_STABLE_BRANCH);
+    fixture.commit('feat: add the export command');
     const stable = await planRelease({
       repositoryPath: fixture.work,
       channel: 'stable',
     });
+    expect(stable.hasRelease).toBe(true);
+
+    fixture.checkout(RELEASE_DEV_BRANCH);
+    fixture.commit('fix: correct the token total');
     const dev = await planRelease({
       repositoryPath: fixture.work,
       channel: 'dev',
     });
 
-    expect(stable.hasRelease).toBe(true);
     expect(dev.hasRelease).toBe(true);
     expect(fixture.originRefs()).toBe(before);
     expect(fixture.git(fixture.origin, ['tag', '-l'])).toBe(BASE_TAG);
@@ -448,7 +493,11 @@ describe(`planRelease${engine.installed ? '' : ' (release-tooling is not install
     const root = await createTemporaryDirectory('agent-exporter-no-origin-');
     await writeFile(join(root, 'gitconfig'), '', 'utf8');
     const environment = baseEnvironment(root);
-    const result = run(['git', 'init', '-q', root], root, environment);
+    const result = run(
+      ['git', 'init', '-q', '-b', RELEASE_STABLE_BRANCH, root],
+      root,
+      environment,
+    );
     expect(result.code).toBe(0);
     await expectRejection(
       planRelease({repositoryPath: root, channel: 'stable'}),

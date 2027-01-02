@@ -1,6 +1,7 @@
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'fs';
 import {tmpdir} from 'os';
 import {join} from 'path';
+import {pathToFileURL} from 'url';
 
 import {Database} from 'bun:sqlite';
 import {afterEach, describe, expect, it} from 'bun:test';
@@ -32,6 +33,18 @@ const createLegacyDatabase = (databasePath: string): void => {
     legacy.run(seedSql);
   } finally {
     legacy.close();
+  }
+};
+
+const readMessageColumns = (databasePath: string): string[] => {
+  const connection = new Database(databasePath, {readonly: true});
+  try {
+    const rows = connection.prepare('PRAGMA table_info(messages)').all() as {
+      name: string;
+    }[];
+    return rows.map((row) => row.name);
+  } finally {
+    connection.close();
   }
 };
 
@@ -88,8 +101,11 @@ describe('v1.0.4 database compatibility', () => {
         timestamp: 1_709_632_801_000,
         date: '2024-03-05',
       });
+      expect(history[0]).not.toHaveProperty('harness');
+      expect(history[0]).not.toHaveProperty('project');
       expect(history[1].cost).toBe(0);
       expect(history[1].date).toBe('2024-03-06');
+      expect(history[1]).not.toHaveProperty('project');
 
       expect(manager.getMessageDateBounds()).toEqual({
         earliest: '2024-03-05',
@@ -191,6 +207,136 @@ describe('v1.0.4 database compatibility', () => {
     }
   });
 
+  it('applies additive columns once across repeated initialization of a v1.0.4 database', () => {
+    const directory = createTemporaryDirectory();
+    const databasePath = join(directory, 'legacy.db');
+    createLegacyDatabase(databasePath);
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const manager = new DatabaseManager(initializeDatabase(databasePath));
+      try {
+        const columns = readMessageColumns(databasePath);
+        expect(columns).toContain('harness');
+        expect(columns).toContain('project');
+        expect(
+          manager
+            .getMessagesByDateRange('0001-01-01', '9999-12-31')
+            .map((message) => message.id),
+        ).toEqual(['legacy-msg-1', 'legacy-msg-2']);
+        expect(manager.getSyncState('opencode')).toEqual({
+          lastSyncTimestamp: 1_709_719_201_000,
+          lastMessageId: 'legacy-msg-2',
+        });
+        expect(manager.isHarnessEnabled('oh-my-pi')).toBe(true);
+        expect(manager.getCachedModelPricing()).toHaveLength(2);
+      } finally {
+        manager.close();
+      }
+    }
+  });
+
+  it('serializes concurrent additive migration from two processes', async () => {
+    const directory = createTemporaryDirectory();
+    const databasePath = join(directory, 'race.db');
+    createLegacyDatabase(databasePath);
+
+    const schemaModuleUrl = pathToFileURL(
+      join(import.meta.dir, '..', 'schema.ts'),
+    ).href;
+    const workerPath = join(directory, 'migration-worker.ts');
+    writeFileSync(
+      workerPath,
+      `import {initializeDatabase} from ${JSON.stringify(schemaModuleUrl)};
+
+process.stdout.write('ready\\n');
+await Bun.stdin.text();
+const db = initializeDatabase(process.argv[2]);
+db.close();
+`,
+      'utf8',
+    );
+
+    const encoder = new TextEncoder();
+    const releaseControllers: ReadableStreamDefaultController<Uint8Array>[] =
+      [];
+    const createGate = (): ReadableStream<Uint8Array> =>
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          releaseControllers.push(controller);
+        },
+      });
+    let gatesReleased = false;
+
+    const children = [createGate(), createGate()].map((stdin) =>
+      Bun.spawn([process.execPath, workerPath, databasePath], {
+        stdin,
+        stdout: 'pipe',
+        stderr: 'pipe',
+      }),
+    );
+
+    try {
+      const readyMessages = await Promise.all(
+        children.map(async (child) => {
+          const reader = child.stdout.getReader();
+          const decoder = new TextDecoder();
+          let output = '';
+          while (!output.includes('ready')) {
+            const {done, value} = await reader.read();
+            if (done) {
+              break;
+            }
+            output += decoder.decode(value, {stream: true});
+          }
+          reader.releaseLock();
+          return output;
+        }),
+      );
+      expect(readyMessages).toEqual(['ready\n', 'ready\n']);
+
+      for (const controller of releaseControllers) {
+        controller.enqueue(encoder.encode('go\n'));
+        controller.close();
+      }
+      gatesReleased = true;
+
+      const exits = await Promise.all(children.map((child) => child.exited));
+      const stderrMessages = await Promise.all(
+        children.map((child) => new Response(child.stderr).text()),
+      );
+
+      expect(exits).toEqual([0, 0]);
+      expect(stderrMessages).toEqual(['', '']);
+      const columns = readMessageColumns(databasePath);
+      expect(columns).toContain('harness');
+      expect(columns).toContain('project');
+
+      const manager = new DatabaseManager(initializeDatabase(databasePath));
+      try {
+        expect(
+          manager
+            .getMessagesByDateRange('0001-01-01', '9999-12-31')
+            .map((message) => message.id),
+        ).toEqual(['legacy-msg-1', 'legacy-msg-2']);
+        expect(manager.isHarnessEnabled('oh-my-pi')).toBe(true);
+      } finally {
+        manager.close();
+      }
+    } finally {
+      if (!gatesReleased) {
+        for (const controller of releaseControllers) {
+          controller.close();
+        }
+      }
+      for (const child of children) {
+        if (child.exitCode === null) {
+          child.kill();
+        }
+      }
+      await Promise.all(children.map((child) => child.exited));
+    }
+  });
+
   it('is idempotent across repeated initialization of the same file', () => {
     const directory = createTemporaryDirectory();
     const databasePath = join(directory, 'legacy.db');
@@ -227,7 +373,7 @@ describe('v1.0.4 database compatibility', () => {
     ).toHaveLength(5);
     expect(
       firstInventory.filter((entry) => entry.startsWith('index:')),
-    ).toHaveLength(4);
+    ).toHaveLength(6);
   });
 
   it('creates the full schema on a fresh path and stays idempotent', () => {

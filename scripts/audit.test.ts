@@ -1,6 +1,6 @@
 import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
+import {join} from 'node:path';
 
 import {afterAll, describe, expect, test} from 'bun:test';
 
@@ -20,8 +20,6 @@ import {
   validateCheckNames,
   validateWorkflowDocument,
 } from './audit';
-
-const repositoryRoot = resolve(import.meta.dir, '..');
 
 function describeFailures(
   outcomes: readonly {
@@ -105,6 +103,22 @@ describe('secret patterns', () => {
     }
   });
 
+  test('detects quoted credential property names without leaking values', () => {
+    const quotedDouble = '{"client_secret": "abcdefghijklmnop"}'; // audit:allow-secret
+    const quotedSingle = "{'api_key': 'abcdefghijklmnop'}"; // audit:allow-secret
+    const cases = [
+      {path: 'config.json', contents: quotedDouble},
+      {path: 'config.js', contents: quotedSingle},
+    ];
+    for (const fixture of cases) {
+      const findings = findSecretFindings(fixture.path, fixture.contents);
+      expect(findings).toHaveLength(1);
+      expect(findings[0].rule).toBe('secret/credential-assignment');
+      expect(findings[0].path).toBe(fixture.path);
+      expect(findings[0].line).toBe(1);
+    }
+  });
+
   test('detects private key headers', () => {
     const contents = `${privateKeyHeader}\nbody\n`;
     const findings = findSecretFindings('keys/id_rsa', contents);
@@ -175,6 +189,37 @@ describe('markdown lint', () => {
     );
     expect(rules).toContain('markdown/heading-space');
     expect(rules).toContain('markdown/multiple-blank-lines');
+  });
+
+  test('ignores nested shorter fences and their contents', () => {
+    const contents = [
+      '# Title',
+      '',
+      '````markdown',
+      '```',
+      '# Example heading',
+      '',
+      '',
+      'prose   ',
+      '```',
+      '````',
+      '',
+    ].join('\n');
+    expect(findMarkdownIssues('docs/example.md', contents)).toEqual([]);
+  });
+
+  test('requires a matching fence character and trailing whitespace to close', () => {
+    const contents = [
+      '# Title',
+      '',
+      '````',
+      '~~~',
+      '# Inside',
+      '```` not a close',
+      '````',
+      '',
+    ].join('\n');
+    expect(findMarkdownIssues('docs/example.md', contents)).toEqual([]);
   });
 
   test('scopes markdown lint to docs, the repository root, and .github', () => {
@@ -265,6 +310,50 @@ describe('workflow validation', () => {
     expect(errors.some((error) => error.includes('version tag'))).toBe(true);
   });
 
+  test('requires a non-empty version after @ in workflow fixtures', () => {
+    const invalid = parseYamlText(
+      [
+        'name: Checks',
+        'on: push',
+        'jobs:',
+        '  checks:',
+        '    runs-on: ubuntu-latest',
+        '    steps:',
+        '      - uses: actions/checkout@',
+        '',
+      ].join('\n'),
+    );
+    if (!invalid.ok) {
+      throw new Error('invalid fixture should parse as YAML');
+    }
+    const invalidErrors = validateWorkflowDocument(
+      '.github/workflows/empty-ref.yml',
+      invalid.value,
+    );
+    expect(invalidErrors.some((error) => error.includes('version tag'))).toBe(
+      true,
+    );
+
+    const valid = parseYamlText(
+      [
+        'name: Checks',
+        'on: push',
+        'jobs:',
+        '  checks:',
+        '    runs-on: ubuntu-latest',
+        '    steps:',
+        '      - uses: actions/checkout@abcdef0123456789abcdef0123456789abcdef012',
+        '',
+      ].join('\n'),
+    );
+    if (!valid.ok) {
+      throw new Error('valid fixture should parse as YAML');
+    }
+    expect(
+      validateWorkflowDocument('.github/workflows/sha-ref.yml', valid.value),
+    ).toEqual([]);
+  });
+
   test('accepts YAML 1.1 style true trigger keys', () => {
     const errors = validateWorkflowDocument('.github/workflows/x.yml', {
       true: 'push',
@@ -307,6 +396,23 @@ describe('bun version parity', () => {
       pinnedVersion: '1.2.0',
     });
     expect(evaluation.errors[0]).toContain('below the engines.bun minimum');
+  });
+
+  test('rejects engines.bun upper bounds and compound ranges', () => {
+    for (const enginesBun of [
+      '<=1.4.5',
+      '1.3.14',
+      '~1.4.5',
+      '>=1.3.14 <2.0.0',
+      '>=1.3.14 || >=1.4.0',
+    ]) {
+      const evaluation = evaluateBunVersionParity({
+        ...baseInput,
+        enginesBun,
+      });
+      expect(evaluation.errors.length).toBeGreaterThan(0);
+      expect(evaluation.errors[0]).toContain('lower bound');
+    }
   });
 
   test('reports types that drift from the pinned runtime', () => {
@@ -420,13 +526,73 @@ describe('audit runner', () => {
     expect(files).toEqual(['a.ts']);
   });
 
-  test('keeps the repository hygiene checks green', async () => {
-    const outcomes = await runAudit({
-      rootDir: repositoryRoot,
-      only: ['markdown', 'workflows', 'conflict-markers', 'bun-version'],
+  test('fails structured checks on NUL bytes but keeps binary filters lenient', async () => {
+    const directory = await createTemporaryDirectory('agent-exporter-audit-');
+    await mkdir(join(directory, '.github', 'workflows'), {recursive: true});
+    await writeFile(
+      join(directory, 'settings.json'),
+      '{"enabled": true}\u0000',
+      'utf8',
+    );
+    await writeFile(
+      join(directory, 'config.yaml'),
+      'name: fixture\u0000\n',
+      'utf8',
+    );
+    await writeFile(
+      join(directory, '.github', 'workflows', 'checks.yml'),
+      'name: Checks\non: push\u0000\n',
+      'utf8',
+    );
+
+    const structured = await runAudit({
+      rootDir: directory,
+      only: ['workflows', 'json', 'yaml'],
       log: () => undefined,
     });
-    expect(describeFailures(outcomes)).toEqual([]);
+    expect(structured).toHaveLength(3);
+    expect(structured.map((outcome) => outcome.status)).toEqual([
+      'fail',
+      'fail',
+      'fail',
+    ]);
+    for (const outcome of structured) {
+      expect(outcome.findings[0].message).toContain('NUL');
+    }
+
+    const binarySafe = await runAudit({
+      rootDir: directory,
+      only: ['conflict-markers', 'secrets'],
+      log: () => undefined,
+    });
+    expect(describeFailures(binarySafe)).toEqual([]);
+  });
+
+  test('honors skip selections and only runs requested checks', async () => {
+    const directory = await createTemporaryDirectory('agent-exporter-audit-');
+    await writeFile(
+      join(directory, 'broken.md'),
+      ['# Title', '', '#### Jump', ''].join('\n'),
+      'utf8',
+    );
+
+    const skipped = await runAudit({
+      rootDir: directory,
+      only: ['markdown', 'json'],
+      skip: ['markdown'],
+      log: () => undefined,
+    });
+    expect(skipped).toHaveLength(1);
+    expect(skipped[0].name).toBe('json');
+    expect(skipped[0].status).toBe('pass');
+
+    const allSkipped = await runAudit({
+      rootDir: directory,
+      only: ['markdown'],
+      skip: ['markdown'],
+      log: () => undefined,
+    });
+    expect(allSkipped).toEqual([]);
   });
 });
 

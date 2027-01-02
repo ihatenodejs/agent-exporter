@@ -73,6 +73,7 @@ export interface LiveRulesetSummary {
 
 export interface LiveRulesetDetail extends LiveRulesetSummary {
   readonly include: readonly string[];
+  readonly exclude: readonly string[];
   readonly rules: readonly LiveRule[];
 }
 
@@ -193,6 +194,27 @@ export function parseRulesetList(value: unknown): LiveRulesetSummary[] {
   return summaries;
 }
 
+/**
+ * Flattens the page arrays returned by `gh api --paginate --slurp` and parses
+ * every ruleset summary across all pages.
+ */
+export function parseRulesetListPages(value: unknown): LiveRulesetSummary[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const pages: readonly unknown[] = value;
+  const flattened: unknown[] = [];
+  for (const page of pages) {
+    if (Array.isArray(page)) {
+      const entries: readonly unknown[] = page;
+      flattened.push(...entries);
+    } else {
+      flattened.push(page);
+    }
+  }
+  return parseRulesetList(flattened);
+}
+
 function readStatusChecks(rule: Record<string, unknown>): LiveStatusCheck[] {
   const parameters = asRecord(rule.parameters);
   const checks = parameters?.required_status_checks;
@@ -244,7 +266,7 @@ function readRules(record: Record<string, unknown>): LiveRule[] {
       const resolution =
         parameters === undefined
           ? undefined
-          : parameters.require_conversation_resolution;
+          : parameters.required_review_thread_resolution;
       parsed.push({
         type,
         statusChecks: [],
@@ -262,14 +284,17 @@ function readRules(record: Record<string, unknown>): LiveRule[] {
   return parsed;
 }
 
-function readIncludePatterns(record: Record<string, unknown>): string[] {
+function readRefPatterns(
+  record: Record<string, unknown>,
+  key: 'include' | 'exclude',
+): string[] {
   const conditions = asRecord(record.conditions);
   const refName = asRecord(conditions?.ref_name);
-  const include = refName?.include;
-  if (!Array.isArray(include)) {
+  const patterns = refName?.[key];
+  if (!Array.isArray(patterns)) {
     return [];
   }
-  const entries: readonly unknown[] = include;
+  const entries: readonly unknown[] = patterns;
   return entries.filter((entry): entry is string => typeof entry === 'string');
 }
 
@@ -283,7 +308,8 @@ export function parseRulesetDetail(value: unknown): LiveRulesetDetail {
     name: readString(record, 'name'),
     target: readString(record, 'target'),
     enforcement: readString(record, 'enforcement'),
-    include: readIncludePatterns(record),
+    include: readRefPatterns(record, 'include'),
+    exclude: readRefPatterns(record, 'exclude'),
     rules: readRules(record),
   };
 }
@@ -357,9 +383,130 @@ function diffPullRequestRule(
   ) {
     differences.push({
       ruleset: rulesetName,
-      message: `pull_request.require_conversation_resolution is ${String(liveRule.requireConversationResolution)}; expected ${String(rule.requireConversationResolution)}`,
+      message: `pull_request.required_review_thread_resolution is ${String(liveRule.requireConversationResolution)}; expected ${String(rule.requireConversationResolution)}`,
     });
   }
+}
+
+/**
+ * GitHub ref patterns treat `*` as a single path segment and `**` as any
+ * characters including `/`. Other glob syntax is matched literally instead of
+ * guessing broader ruleset semantics.
+ */
+type RefPatternToken =
+  | {readonly kind: 'literal'; readonly character: string}
+  | {readonly kind: 'any'}
+  | {readonly kind: 'segment'}
+  | {readonly kind: 'recursive'};
+
+function parseRefPattern(pattern: string): RefPatternToken[] {
+  const tokens: RefPatternToken[] = [];
+  for (let index = 0; index < pattern.length; index += 1) {
+    const character = pattern.charAt(index);
+    if (character === '*') {
+      if (pattern.charAt(index + 1) === '*') {
+        while (pattern.charAt(index + 1) === '*') {
+          index += 1;
+        }
+        tokens.push({kind: 'recursive'});
+      } else {
+        tokens.push({kind: 'segment'});
+      }
+      continue;
+    }
+    if (character === '?') {
+      tokens.push({kind: 'any'});
+      continue;
+    }
+    tokens.push({kind: 'literal', character});
+  }
+  return tokens;
+}
+
+function refTokenNextIndex(
+  token: RefPatternToken,
+  index: number,
+  character: string,
+): number {
+  switch (token.kind) {
+    case 'literal':
+      return token.character === character ? index + 1 : -1;
+    case 'any':
+      return character === '/' ? -1 : index + 1;
+    case 'segment':
+      return character === '/' ? -1 : index;
+    case 'recursive':
+      return index;
+  }
+}
+
+/**
+ * Reports whether two ref patterns can match a common ref. The comparison walks
+ * both patterns together over a small representative alphabet instead of
+ * testing a literal include string against a live exclusion glob.
+ */
+function refPatternsOverlap(left: string, right: string): boolean {
+  if (left === '' || right === '') {
+    return false;
+  }
+  const leftTokens = parseRefPattern(left);
+  const rightTokens = parseRefPattern(right);
+  const alphabet = new Set<string>(['/']);
+  for (const token of [...leftTokens, ...rightTokens]) {
+    if (token.kind === 'literal') {
+      alphabet.add(token.character);
+    }
+  }
+  for (let code = 0; ; code += 1) {
+    const candidate = String.fromCharCode(code);
+    if (candidate !== '/' && !alphabet.has(candidate)) {
+      alphabet.add(candidate);
+      break;
+    }
+  }
+
+  const leftLength = leftTokens.length;
+  const rightLength = rightTokens.length;
+  const seen = new Set<number>();
+  const pending: [number, number][] = [[0, 0]];
+  for (let entry = pending.pop(); entry !== undefined; entry = pending.pop()) {
+    const [leftIndex, rightIndex] = entry;
+    const key = leftIndex * (rightLength + 1) + rightIndex;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    if (leftIndex === leftLength && rightIndex === rightLength) {
+      return true;
+    }
+    const hasLeftToken = leftIndex < leftLength;
+    const hasRightToken = rightIndex < rightLength;
+    if (hasLeftToken) {
+      const leftToken = leftTokens[leftIndex];
+      if (leftToken.kind === 'segment' || leftToken.kind === 'recursive') {
+        pending.push([leftIndex + 1, rightIndex]);
+      }
+    }
+    if (hasRightToken) {
+      const rightToken = rightTokens[rightIndex];
+      if (rightToken.kind === 'segment' || rightToken.kind === 'recursive') {
+        pending.push([leftIndex, rightIndex + 1]);
+      }
+    }
+    if (!hasLeftToken || !hasRightToken) {
+      continue;
+    }
+    const leftToken = leftTokens[leftIndex];
+    const rightToken = rightTokens[rightIndex];
+    for (const character of alphabet) {
+      const nextLeft = refTokenNextIndex(leftToken, leftIndex, character);
+      const nextRight = refTokenNextIndex(rightToken, rightIndex, character);
+      if (nextLeft !== -1 && nextRight !== -1) {
+        pending.push([nextLeft, nextRight]);
+      }
+    }
+  }
+  return false;
 }
 
 function diffRule(
@@ -456,6 +603,14 @@ export function diffRulesets(
           ruleset: target.name,
           message: `missing ref include "${pattern}"`,
         });
+      }
+      for (const excluded of actual.exclude) {
+        if (refPatternsOverlap(excluded, pattern)) {
+          differences.push({
+            ruleset: target.name,
+            message: `ref exclude "${excluded}" removes required include "${pattern}"`,
+          });
+        }
       }
     }
     for (const rule of target.rules) {
@@ -611,9 +766,14 @@ async function fetchLiveInventory(
 ): Promise<LiveRulesetDetail[]> {
   const repository = await resolveRepository(explicitRepo);
   const listPayload: unknown = JSON.parse(
-    await runCommand('gh', ['api', `repos/${repository}/rulesets`]),
+    await runCommand('gh', [
+      'api',
+      '--paginate',
+      '--slurp',
+      `repos/${repository}/rulesets`,
+    ]),
   );
-  const summaries = parseRulesetList(listPayload);
+  const summaries = parseRulesetListPages(listPayload);
   const details: LiveRulesetDetail[] = [];
   for (const summary of summaries) {
     const detailPayload: unknown = JSON.parse(

@@ -6,7 +6,7 @@ import {
   type PromotionTarget,
   type ReleaseChannel,
 } from './release-config';
-import {GATE_CHECK_NAME} from './rulesets';
+import {ACTIONS_INTEGRATION_ID, GATE_CHECK_NAME} from './rulesets';
 
 /**
  * Protected promotion.
@@ -162,9 +162,8 @@ export function readRemoteRef(
  */
 export function createGateProbe(options: GateProbeOptions): GateProbe {
   const run = options.run ?? defaultCommandRunner;
-  const query = `check-runs?check_name=${encodeURIComponent(GATE_CHECK_NAME)}&filter=latest&per_page=10`;
-  const expression =
-    '.check_runs | if length == 0 then "missing" elif all(.status == "completed" and .conclusion == "success") then "completed/success" else (map(.status + "/" + (.conclusion // "none")) | join(",")) end';
+  const query = `check-runs?check_name=${encodeURIComponent(GATE_CHECK_NAME)}&app_id=${ACTIONS_INTEGRATION_ID}&filter=latest&per_page=10`;
+  const expression = `.check_runs | if length == 0 then "missing" elif any(.[]; (.app.id // 0) != ${ACTIONS_INTEGRATION_ID}) then "wrong-app" elif all(.[]; .status == "completed" and .conclusion == "success") then "completed/success" else (map(.status + "/" + (.conclusion // "none")) | join(",")) end`;
   return (sha: string): GateReport => {
     const result = run(
       [
@@ -187,6 +186,12 @@ export function createGateProbe(options: GateProbeOptions): GateProbe {
       return {
         ok: false,
         description: `${GATE_CHECK_NAME} is missing for ${sha}`,
+      };
+    }
+    if (value === 'wrong-app') {
+      return {
+        ok: false,
+        description: `${GATE_CHECK_NAME} for ${sha} was not produced by the Actions app`,
       };
     }
     if (value !== 'completed/success') {
@@ -240,6 +245,27 @@ function fetchBranch(
       `could not fetch ${branch} from ${remote}: ${truncate(result.stderr)}`,
     );
   }
+}
+
+function readFetchedRef(
+  repositoryPath: string,
+  remote: string,
+  branch: string,
+  run: CommandRunner,
+): string | undefined {
+  const result = run(
+    [
+      'git',
+      'rev-parse',
+      '--verify',
+      `refs/remotes/${formatRef(remote, branch)}`,
+    ],
+    repositoryPath,
+  );
+  if (result.code !== 0) {
+    return undefined;
+  }
+  return normalizeCommitSha(result.stdout);
 }
 
 function countAddedCommits(
@@ -313,6 +339,19 @@ export function promoteRelease(
 
   ensureGitIdentity(repositoryPath, run);
   fetchBranch(repositoryPath, remote, target.source, run);
+
+  const fetchedSourceSha = readFetchedRef(
+    repositoryPath,
+    remote,
+    target.source,
+    run,
+  );
+  if (fetchedSourceSha !== expectedSha) {
+    throw new Error(
+      `${target.source} at ${remote} fetched ${fetchedSourceSha ?? '(missing)'} but expected_sha is ${expectedSha}; nothing was merged or pushed`,
+    );
+  }
+
   fetchBranch(repositoryPath, remote, target.target, run);
 
   const checkout = run(
@@ -325,10 +364,7 @@ export function promoteRelease(
     );
   }
 
-  const merge = run(
-    ['git', 'merge', '--no-edit', formatRef(remote, target.source)],
-    repositoryPath,
-  );
+  const merge = run(['git', 'merge', '--no-edit', expectedSha], repositoryPath);
   if (merge.code !== 0) {
     run(['git', 'merge', '--abort'], repositoryPath);
     throw new Error(

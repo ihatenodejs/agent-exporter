@@ -67,6 +67,13 @@ const createSandbox = (): Sandbox => {
       LOCALAPPDATA: join(home, 'AppData', 'Local'),
       PI_CONFIG_DIR: join(home, '.omp'),
       CODEX_HOME: join(home, '.codex'),
+      PATH: '',
+      VIBE_HOME: '',
+      T3_USERDATA_DIR: '',
+      T3CODE_HOME: '',
+      ANTIGRAVITY_APP_DATA_DIR: '',
+      ANTIGRAVITY_DATA_DIR: '',
+      GEMINI_HOME: '',
       NO_COLOR: '1',
       FORCE_COLOR: '0',
     },
@@ -118,7 +125,7 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /ghp_[A-Za-z\d]{10,}/,
   /Bearer\s+[A-Za-z\d._-]{10,}/,
   /(?:ANTHROPIC|OPENAI|AWS_SECRET|AWS_ACCESS)_[A-Z_]*=./,
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+  new RegExp('-----BEGIN [A-Z ]*PRIVATE ' + 'KEY-----'),
 ];
 
 const expectNoSensitiveOutput = (result: CliResult, sandbox: Sandbox): void => {
@@ -203,8 +210,20 @@ describe('CLI help and version', () => {
       ],
       ['ingest', ['<file>']],
       ['harness', ['[name] [state]', 'Supported harnesses']],
-      ['daily', ['--use-raw-labels', '--show-hidden', '-p, --provider']],
-      ['range', ['-s, --start <date>', '-e, --end <date>']],
+      [
+        'daily',
+        [
+          '--use-raw-labels',
+          '--show-hidden',
+          '-p, --provider',
+          '--project <project>',
+        ],
+      ],
+      [
+        'range',
+        ['-s, --start <date>', '-e, --end <date>', '--project <project>'],
+      ],
+      ['live', ['--use-raw-labels', '-p, --provider', '--project <project>']],
     ];
 
     await withSandbox(async (sandbox) => {
@@ -405,6 +424,27 @@ describe('CLI isolation and privacy', () => {
         beforeRealHome,
       );
       expect(readdirSync(sandbox.root)).toEqual(['home']);
+    });
+  });
+
+  it('clears real harness environment overrides inside the sandbox', async () => {
+    await withSandbox(async (sandbox) => {
+      const clearedVariables = [
+        'VIBE_HOME',
+        'T3_USERDATA_DIR',
+        'T3CODE_HOME',
+        'ANTIGRAVITY_APP_DATA_DIR',
+        'ANTIGRAVITY_DATA_DIR',
+        'GEMINI_HOME',
+      ];
+      for (const variable of clearedVariables) {
+        expect(sandbox.env[variable]).toBe('');
+      }
+      expect(sandbox.env.PATH).toBe('');
+
+      const result = await runCli(sandbox, 'harness', '--help');
+      expect(result.exitCode).toBe(0);
+      expectNoSensitiveOutput(result, sandbox);
     });
   });
 

@@ -1,13 +1,15 @@
 import {
+  chmod,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   rm,
   truncate,
   writeFile,
 } from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
+import {dirname, join, resolve} from 'node:path';
 
 import {afterAll, beforeAll, describe, expect, test} from 'bun:test';
 
@@ -19,6 +21,7 @@ import {
 import {
   CHECKSUMS_FILE_NAME,
   NATIVE_TARGETS,
+  RELEASE_NOTES_FILE_NAME,
   assembleReleaseManifest,
   buildNativeArchive,
   defaultCommandRunner,
@@ -48,6 +51,9 @@ const PACKAGED_VERSION = '0.0.0-smoke.1';
 const SOURCE_SHA = '0123456789abcdef0123456789abcdef01234567';
 const TOOLCHAIN = {bun: '1.4.5', node: '24.18.1', npm: '11.20.0'};
 const HOST_TARGET = hostNativeTarget();
+const OFFLINE_NPM_ENV: Readonly<Record<string, string>> = {
+  npm_config_offline: 'true',
+};
 
 const BASE_ARTIFACTS: readonly ArtifactInput[] = [
   {kind: 'npm-tarball', relativePath: 'agent-exporter-9.9.9.tgz'},
@@ -68,9 +74,14 @@ async function createWorkspace(prefix: string): Promise<string> {
   return directory;
 }
 
-function run(command: readonly string[], cwd: string): CommandResult {
+function run(
+  command: readonly string[],
+  cwd: string,
+  env?: Readonly<Record<string, string>>,
+): CommandResult {
   const result = Bun.spawnSync([...command], {
     cwd,
+    env: env === undefined ? process.env : {...process.env, ...env},
     stdin: 'ignore',
     stdout: 'pipe',
     stderr: 'pipe',
@@ -82,10 +93,14 @@ function run(command: readonly string[], cwd: string): CommandResult {
   };
 }
 
-function runPackageSmoke(args: readonly string[]): CommandResult {
+function runPackageSmoke(
+  args: readonly string[],
+  env?: Readonly<Record<string, string>>,
+): CommandResult {
   return run(
     [process.execPath, 'run', 'scripts/package-smoke.ts', ...args],
     repositoryRoot,
+    env,
   );
 }
 
@@ -112,6 +127,64 @@ async function rejection(promise: Promise<unknown>): Promise<Error> {
 
 async function sha256File(path: string): Promise<string> {
   return sha256Hex(await readFile(path));
+}
+
+async function createCheckoutFixture(
+  root: string,
+  extraFiles: Readonly<Record<string, string>> = {},
+): Promise<void> {
+  await mkdir(join(root, 'src'), {recursive: true});
+  await writeFile(join(root, 'LICENSE'), 'synthetic license text\n');
+  await writeFile(join(root, 'README.md'), '# synthetic fixture\n');
+  await writeFile(
+    join(root, 'package.json'),
+    `${JSON.stringify(
+      {
+        bin: {'agent-exporter': './src/cli.ts'},
+        name: 'agent-exporter',
+        type: 'module',
+        version: '0.0.0',
+      },
+      undefined,
+      2,
+    )}\n`,
+  );
+  const cliPath = join(root, 'src', 'cli.ts');
+  await writeFile(
+    cliPath,
+    [
+      '#!/usr/bin/env bun',
+      'const args = Bun.argv.slice(2);',
+      "if (args.includes('--version')) {",
+      `  console.log(${JSON.stringify(PACKAGED_VERSION)});`,
+      "} else if (args.includes('--help')) {",
+      "  console.log('Commands: json export');",
+      '} else {',
+      "  console.log('{}');",
+      '}',
+      '',
+    ].join('\n'),
+  );
+  await chmod(cliPath, 0o755);
+  for (const [relativePath, contents] of Object.entries(extraFiles)) {
+    const target = join(root, relativePath);
+    await mkdir(dirname(target), {recursive: true});
+    await writeFile(target, contents);
+  }
+}
+
+function listTarballEntries(
+  tarballPath: string,
+  cwd: string,
+): readonly string[] {
+  const result = run(['tar', '-tzf', tarballPath], cwd);
+  if (result.code !== 0) {
+    throw new Error(`tar listing failed: ${result.stderr}`);
+  }
+  return result.stdout
+    .split(/\r?\n/)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
 }
 
 async function seedArtifacts(directory: string): Promise<void> {
@@ -142,24 +215,24 @@ async function writeSeedChecksums(directory: string): Promise<string> {
 
 async function assembleSeedManifest(
   directory: string,
-  changelogPath: string,
   extraArtifacts: readonly ArtifactInput[] = [],
 ): Promise<{
   errors: readonly string[];
   manifest: ReleaseManifest | undefined;
   ok: boolean;
 }> {
+  const releaseNotesPath = join(directory, 'RELEASE_NOTES.md');
   return await assembleReleaseManifest({
     artifacts: [
       ...BASE_ARTIFACTS,
       {kind: 'checksums', relativePath: CHECKSUMS_FILE_NAME},
       ...extraArtifacts,
     ],
-    changelogPath,
+    changelogPath: releaseNotesPath,
     channel: 'stable',
     directory,
     packageJsonPath: join(repositoryRoot, 'package.json'),
-    releaseNotesPath: join(directory, 'RELEASE_NOTES.md'),
+    releaseNotesPath,
     repository: 'ihatenodejs/agent-exporter',
     runAttempt: '1',
     runId: '1234567890',
@@ -179,12 +252,23 @@ afterAll(async () => {
 describe('npm source package', () => {
   let workspace = '';
   let prepared: PreparedTarball | undefined;
+  let smokeFixture: PreparedTarball | undefined;
 
   beforeAll(async () => {
     workspace = await createWorkspace('agent-exporter-release-');
     prepared = await prepareNpmTarball({
       checkoutDir: repositoryRoot,
       outputDir: join(workspace, 'release'),
+      version: PACKAGED_VERSION,
+    });
+    // The default suite installs a dependency-free fixture tarball offline;
+    // the registry-backed install of the real checkout stays covered by the
+    // `package:smoke` CI job and `bun run audit:full`.
+    const fixtureCheckout = join(workspace, 'smoke-checkout');
+    await createCheckoutFixture(fixtureCheckout);
+    smokeFixture = await prepareNpmTarball({
+      checkoutDir: fixtureCheckout,
+      outputDir: join(workspace, 'smoke-release'),
       version: PACKAGED_VERSION,
     });
   }, 300_000);
@@ -206,20 +290,121 @@ describe('npm source package', () => {
     expect(findMissingPackageFiles(tarball.files)).toEqual([]);
   }, 300_000);
 
-  test('smoke installs the supplied tarball without repacking it', async () => {
-    const tarball = prepared;
+  test('rejects local databases and sidecars through the shared validator', () => {
+    const forbidden = [
+      'src/usage.db',
+      'src/usage.sqlite',
+      'src/usage.sqlite3',
+      'src/usage.db-wal',
+      'src/usage.db-shm',
+      'src/usage.SQLITE',
+      'src/usage.sqlite3-WAL',
+      'src/cli.test.ts',
+      '__tests__/fixture.ts',
+      '__fixtures__/sample.json',
+      'dist/agent-exporter',
+      'plans/todo.md',
+      'release-tooling/index.ts',
+    ];
+    expect(findForbiddenPackagePaths(forbidden)).toEqual(forbidden);
+    expect(
+      findForbiddenPackagePaths([
+        'src/cli.ts',
+        'src/core/database.ts',
+        'package.json',
+        'README.md',
+      ]),
+    ).toEqual([]);
+  });
+
+  test('keeps local databases and sidecars out of the staged tarball', async () => {
+    const stageWorkspace = await createWorkspace('agent-exporter-db-stage-');
+    const checkoutDir = join(stageWorkspace, 'checkout');
+    const databaseFiles: Readonly<Record<string, string>> = {
+      'src/usage.db': 'synthetic database bytes\n',
+      'src/usage.sqlite': 'synthetic database bytes\n',
+      'src/usage.sqlite3': 'synthetic database bytes\n',
+      'src/usage.db-wal': 'synthetic sidecar bytes\n',
+      'src/usage.db-shm': 'synthetic sidecar bytes\n',
+      'src/usage.SQLITE3-WAL': 'synthetic sidecar bytes\n',
+    };
+    await createCheckoutFixture(checkoutDir, databaseFiles);
+    const staged = await prepareNpmTarball({
+      checkoutDir,
+      outputDir: join(stageWorkspace, 'release'),
+      version: PACKAGED_VERSION,
+    });
+
+    expect(staged.files).toContain('src/cli.ts');
+    expect(findForbiddenPackagePaths(staged.files)).toEqual([]);
+    expect(findMissingPackageFiles(staged.files)).toEqual([]);
+    const tarballEntries = listTarballEntries(
+      staged.tarballPath,
+      stageWorkspace,
+    );
+    for (const databaseFile of Object.keys(databaseFiles)) {
+      expect(staged.files).not.toContain(databaseFile);
+      expect(tarballEntries).not.toContain(`package/${databaseFile}`);
+    }
+  });
+
+  test('never overlays a stale stage when the same work root is reused', async () => {
+    const stageWorkspace = await createWorkspace('agent-exporter-fresh-stage-');
+    const checkoutDir = join(stageWorkspace, 'checkout');
+    const workRoot = join(stageWorkspace, 'work');
+    await mkdir(workRoot, {recursive: true});
+    await createCheckoutFixture(checkoutDir, {
+      'src/removed.ts': 'synthetic removed source bytes\n',
+    });
+
+    const first = await prepareNpmTarball({
+      checkoutDir,
+      outputDir: join(stageWorkspace, 'first'),
+      version: PACKAGED_VERSION,
+      workDir: workRoot,
+    });
+    expect(first.files).toContain('src/removed.ts');
+    expect(await readdir(workRoot)).toEqual([]);
+
+    await rm(join(checkoutDir, 'src', 'removed.ts'));
+    const second = await prepareNpmTarball({
+      checkoutDir,
+      outputDir: join(stageWorkspace, 'second'),
+      version: PACKAGED_VERSION,
+      workDir: workRoot,
+    });
+    expect(second.files).not.toContain('src/removed.ts');
+    expect(second.files).toContain('src/cli.ts');
+    expect(second.packageVersion).toBe(PACKAGED_VERSION);
+    expect(findForbiddenPackagePaths(second.files)).toEqual([]);
+    expect(findMissingPackageFiles(second.files)).toEqual([]);
+    expect(await readdir(workRoot)).toEqual([]);
+
+    const tarballEntries = listTarballEntries(
+      second.tarballPath,
+      stageWorkspace,
+    );
+    expect(tarballEntries).not.toContain('package/src/removed.ts');
+    expect(tarballEntries).toContain('package/src/cli.ts');
+  });
+
+  test('smoke installs the supplied tarball offline without repacking it', async () => {
+    const tarball = smokeFixture;
     if (tarball === undefined) {
       throw new Error('prepareNpmTarball did not run');
     }
     const digestBefore = await sha256File(tarball.tarballPath);
     const checkoutVersion = await readCheckoutVersion();
 
-    const result = runPackageSmoke([
-      '--tarball',
-      tarball.tarballPath,
-      '--expected-version',
-      PACKAGED_VERSION,
-    ]);
+    const result = runPackageSmoke(
+      [
+        '--tarball',
+        tarball.tarballPath,
+        '--expected-version',
+        PACKAGED_VERSION,
+      ],
+      OFFLINE_NPM_ENV,
+    );
 
     expect(result.stderr).not.toContain('Smoke verification failed');
     expect(result.code).toBe(0);
@@ -231,38 +416,71 @@ describe('npm source package', () => {
   }, 300_000);
 
   test('smoke rejects a version that does not match the tarball', () => {
-    const tarball = prepared;
+    const tarball = smokeFixture;
     if (tarball === undefined) {
       throw new Error('prepareNpmTarball did not run');
     }
-    const result = runPackageSmoke([
-      '--tarball',
-      tarball.tarballPath,
-      '--expected-version',
-      '9.9.9',
-    ]);
+    const result = runPackageSmoke(
+      ['--tarball', tarball.tarballPath, '--expected-version', '9.9.9'],
+      OFFLINE_NPM_ENV,
+    );
     expect(result.code).not.toBe(0);
     expect(result.stderr).toContain('does not match expected version');
   }, 300_000);
 
   test('smoke rejects a tampered tarball', async () => {
-    const tarball = prepared;
+    const tarball = smokeFixture;
     if (tarball === undefined) {
       throw new Error('prepareNpmTarball did not run');
     }
     const tamperedPath = join(workspace, 'tampered.tgz');
     const contents = await readFile(tarball.tarballPath);
-    contents[Math.floor(contents.byteLength / 2)] = 0x00;
+    const middle = Math.floor(contents.byteLength / 2);
+    const original = contents[middle];
+    contents[middle] = original ^ 0x01;
+    expect(contents[middle]).not.toBe(original);
     await writeFile(tamperedPath, contents);
 
-    const result = runPackageSmoke([
-      '--tarball',
-      tamperedPath,
-      '--expected-version',
-      PACKAGED_VERSION,
-    ]);
+    const result = runPackageSmoke(
+      ['--tarball', tamperedPath, '--expected-version', PACKAGED_VERSION],
+      OFFLINE_NPM_ENV,
+    );
     expect(result.code).not.toBe(0);
     expect(result.stderr).toContain('Smoke verification failed');
+  }, 300_000);
+
+  test('smoke rejects a tarball containing a local database', async () => {
+    const tarball = smokeFixture;
+    if (tarball === undefined) {
+      throw new Error('prepareNpmTarball did not run');
+    }
+    const badRoot = join(workspace, 'smoke-bad');
+    await mkdir(badRoot, {recursive: true});
+    const extracted = run(
+      ['tar', '-xzf', tarball.tarballPath, '-C', badRoot],
+      workspace,
+    );
+    expect(extracted.code).toBe(0);
+    await writeFile(
+      join(badRoot, 'package', 'src', 'usage.sqlite'),
+      'synthetic database bytes\n',
+    );
+    const badTarballPath = join(workspace, 'smoke-bad.tgz');
+    const repacked = run(
+      ['tar', '-czf', badTarballPath, '-C', badRoot, 'package'],
+      workspace,
+    );
+    expect(repacked.code).toBe(0);
+
+    const result = runPackageSmoke(
+      ['--tarball', badTarballPath, '--expected-version', PACKAGED_VERSION],
+      OFFLINE_NPM_ENV,
+    );
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toContain(
+      'Forbidden package path found in installed package',
+    );
+    expect(result.stderr).toContain('usage.sqlite');
   }, 300_000);
 
   test('smoke documents its flags and rejects unknown ones', () => {
@@ -453,12 +671,10 @@ describe('checksums and manifest', () => {
   test('assembles a manifest that validates against the artifacts on disk', async () => {
     const workspace = await createWorkspace('agent-exporter-manifest-');
     const directory = join(workspace, 'artifacts');
-    const changelogPath = join(workspace, 'CHANGELOG.md');
     await seedArtifacts(directory);
-    await writeFile(changelogPath, '# Changelog\n');
     await writeSeedChecksums(directory);
 
-    const assembly = await assembleSeedManifest(directory, changelogPath);
+    const assembly = await assembleSeedManifest(directory);
     expect(assembly.errors).toEqual([]);
     expect(assembly.ok).toBe(true);
     expect(assembly.manifest?.schemaVersion).toBe(1);
@@ -488,14 +704,13 @@ describe('checksums and manifest', () => {
 
     const workspace = await createWorkspace('agent-exporter-pkg-version-');
     const outputDir = join(workspace, 'out');
+    const workDir = join(workspace, 'work');
     const notesPath = join(workspace, 'RELEASE_NOTES.md');
-    const changelogPath = join(workspace, 'CHANGELOG.md');
     await writeFile(notesPath, '## Release\n\n- test\n', 'utf8');
-    await writeFile(changelogPath, '# Changelog\n', 'utf8');
 
-    const plannedVersion = '1.0.5-test.1';
+    const plannedVersion = '1.0.5-dev.1';
     const result = await packageRelease({
-      changelogPath,
+      changelogPath: notesPath,
       channel: 'dev',
       checkoutDir: repositoryRoot,
       outputDir,
@@ -507,6 +722,7 @@ describe('checksums and manifest', () => {
       targets: [target.target],
       toolchain: {bun: '1.4.5', node: '24.18.1', npm: '11.16.0'},
       version: plannedVersion,
+      workDir,
     });
 
     const extractDir = join(workspace, 'extracted');
@@ -519,17 +735,151 @@ describe('checksums and manifest', () => {
       expectedVersion: plannedVersion,
     });
     expect(smoked.version).toBe(plannedVersion);
+    expect(await readdir(workDir)).toEqual([]);
   }, 30_000);
+
+  test.skipIf(HOST_TARGET === undefined)(
+    'packageRelease reruns cleanly with a reused workDir and fresh manifest',
+    async () => {
+      const host = HOST_TARGET;
+      if (host === undefined) {
+        throw new Error('host native target is unavailable');
+      }
+      const workspace = await createWorkspace('agent-exporter-pkg-rerun-');
+      const checkoutDir = join(workspace, 'checkout');
+      const workDir = join(workspace, 'work');
+      const notesPath = join(workspace, 'RELEASE_NOTES.md');
+      const version = '1.2.3';
+      await mkdir(workDir, {recursive: true});
+      await writeFile(notesPath, '## Release\n\n- test\n', 'utf8');
+      await createCheckoutFixture(checkoutDir, {
+        'src/removed.ts': 'synthetic removed source bytes\n',
+      });
+
+      const commonOptions = {
+        changelogPath: notesPath,
+        channel: 'stable' as const,
+        checkoutDir,
+        releaseNotesPath: notesPath,
+        repository: 'ihatenodejs/agent-exporter',
+        runAttempt: '1',
+        runId: '12345',
+        sourceSha: SOURCE_SHA,
+        targets: [host.target],
+        toolchain: TOOLCHAIN,
+        version,
+        workDir,
+      };
+
+      const firstOutputDir = join(workspace, 'first');
+      const first = await packageRelease({
+        ...commonOptions,
+        outputDir: firstOutputDir,
+      });
+      expect(first.npmTarball.files).toContain('src/removed.ts');
+      expect(
+        listTarballEntries(first.npmTarball.tarballPath, workspace),
+      ).toContain('package/src/removed.ts');
+      expect(await readdir(workDir)).toEqual([]);
+
+      await rm(join(checkoutDir, 'src', 'removed.ts'));
+
+      const secondOutputDir = join(workspace, 'second');
+      const second = await packageRelease({
+        ...commonOptions,
+        outputDir: secondOutputDir,
+      });
+      expect(second.npmTarball.files).not.toContain('src/removed.ts');
+      expect(second.npmTarball.files).toContain('src/cli.ts');
+      expect(second.npmTarball.packageVersion).toBe(version);
+      expect(second.npmTarball.sha256).not.toBe(first.npmTarball.sha256);
+
+      const secondEntries = listTarballEntries(
+        second.npmTarball.tarballPath,
+        workspace,
+      );
+      expect(secondEntries).not.toContain('package/src/removed.ts');
+      expect(secondEntries).toContain('package/src/cli.ts');
+
+      const manifest = JSON.parse(
+        await readFile(second.manifestPath, 'utf8'),
+      ) as ReleaseManifest;
+      expect(manifest).toEqual(second.manifest);
+
+      const expectedFiles = [
+        second.npmTarball.relativePath,
+        ...second.nativeArchives.map(
+          (nativeArchive) => nativeArchive.relativePath,
+        ),
+        ...(second.compatAlias === undefined
+          ? []
+          : [second.compatAlias.relativePath]),
+        RELEASE_NOTES_FILE_NAME,
+        CHECKSUMS_FILE_NAME,
+      ];
+      expect(manifest.files.map((file) => file.relativePath)).toEqual(
+        expectedFiles,
+      );
+      for (const file of manifest.files) {
+        expect(file.sha256).toBe(
+          await sha256File(join(secondOutputDir, file.relativePath)),
+        );
+      }
+
+      const firstTarballFile = first.manifest.files.find(
+        (file) => file.kind === 'npm-tarball',
+      );
+      expect(firstTarballFile?.sha256).toBe(first.npmTarball.sha256);
+
+      const tarballFile = manifest.files.find(
+        (file) => file.kind === 'npm-tarball',
+      );
+      expect(tarballFile).toEqual({
+        byteLength: second.npmTarball.byteLength,
+        kind: 'npm-tarball',
+        relativePath: second.npmTarball.relativePath,
+        sha256: second.npmTarball.sha256,
+        sriSha512: second.npmTarball.sriSha512,
+      });
+      expect(tarballFile?.sha256).not.toBe(firstTarballFile?.sha256);
+
+      expect(second.nativeArchives).toHaveLength(1);
+      expect(second.nativeArchives[0].target).toBe(host.target);
+      expect(manifest.targets).toEqual([host.target]);
+      expect(
+        manifest.files.some(
+          (file) =>
+            file.kind === 'native-archive' &&
+            file.relativePath === second.nativeArchives[0].relativePath,
+        ),
+      ).toBe(true);
+      expect(await sha256File(second.nativeArchives[0].archivePath)).toBe(
+        second.nativeArchives[0].sha256,
+      );
+
+      const validation = await validateReleaseManifest(manifest, {
+        directory: secondOutputDir,
+        expectedChannel: 'stable',
+        expectedFiles,
+        expectedRepository: 'ihatenodejs/agent-exporter',
+        expectedSourceSha: SOURCE_SHA,
+        expectedTargets: [host.target],
+        expectedVersion: version,
+      });
+      expect(validation.errors).toEqual([]);
+      expect(validation.ok).toBe(true);
+      expect(await readdir(workDir)).toEqual([]);
+    },
+    300_000,
+  );
 
   test('rejects a tampered artifact, a version mismatch and an unknown file', async () => {
     const workspace = await createWorkspace('agent-exporter-manifest-bad-');
     const directory = join(workspace, 'artifacts');
-    const changelogPath = join(workspace, 'CHANGELOG.md');
     await seedArtifacts(directory);
-    await writeFile(changelogPath, '# Changelog\n');
     await writeSeedChecksums(directory);
 
-    const assembly = await assembleSeedManifest(directory, changelogPath);
+    const assembly = await assembleSeedManifest(directory);
     const manifest = assembly.manifest;
     if (manifest === undefined) {
       throw new Error('manifest assembly failed');
@@ -554,7 +904,7 @@ describe('checksums and manifest', () => {
     expect(versionMismatch.ok).toBe(false);
     expect(versionMismatch.errors.join('\n')).toContain('expected "9.9.8"');
 
-    const unknownFile = await assembleSeedManifest(directory, changelogPath, [
+    const unknownFile = await assembleSeedManifest(directory, [
       {kind: 'native-archive', relativePath: 'agent-exporter-windows-x64.zip'},
     ]);
     expect(unknownFile.ok).toBe(false);

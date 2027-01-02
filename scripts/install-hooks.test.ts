@@ -1,4 +1,5 @@
 import {
+  chmod,
   cp,
   mkdir,
   mkdtemp,
@@ -10,7 +11,7 @@ import {
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 
-import {afterAll, describe, expect, test} from 'bun:test';
+import {afterAll, beforeAll, describe, expect, test} from 'bun:test';
 
 import {
   HOOKS_DIRECTORY,
@@ -22,6 +23,7 @@ import {
   isTruthyEnvironmentFlag,
   parseInstallArguments,
   readConfiguredHooksPath,
+  readEffectiveHooksPath,
 } from './install-hooks';
 
 const repositoryRoot = resolve(import.meta.dir, '..');
@@ -113,13 +115,81 @@ async function commitFile(
   const absolute = join(repoDir, relativePath);
   await writeFile(absolute, contents, 'utf8');
   git(repoDir, ['add', relativePath]);
-  const commit = git(repoDir, ['commit', '-m', 'chore: initial commit']);
+  const commit = git(repoDir, [
+    'commit',
+    '--no-gpg-sign',
+    '-m',
+    'chore: initial commit',
+  ]);
   if (commit.code !== 0) {
     throw new Error(`git commit failed: ${commit.stderr}`);
   }
 }
 
+async function createBunStub(): Promise<Record<string, string>> {
+  const directory = await createTemporaryDirectory('agent-exporter-bun-stub-');
+  const binDirectory = join(directory, 'bin');
+  await mkdir(binDirectory, {recursive: true});
+  const stubPath = join(binDirectory, 'bun');
+  await writeFile(
+    stubPath,
+    [
+      '#!/bin/sh',
+      'tool=$2',
+      'shift 2',
+      'case "$tool" in',
+      '  prettier)',
+      "    sed 's/FMT_BAD/FMT_OK/g'",
+      '    ;;',
+      '  eslint)',
+      '    input=$(cat)',
+      '    case "$input" in',
+      '      *LINT_BAD*)',
+      "        printf 'lint failure\\n' >&2",
+      '        exit 1',
+      '        ;;',
+      '    esac',
+      '    exit 0',
+      '    ;;',
+      '  *)',
+      '    printf "unexpected bun stub invocation: %s\\n" "$tool" >&2',
+      '    exit 2',
+      '    ;;',
+      'esac',
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+  await chmod(stubPath, 0o755);
+  return cleanEnvironment({
+    PATH: `${binDirectory}:${process.env.PATH ?? ''}`,
+  });
+}
+
+let previousGitConfigGlobal: string | undefined;
+let previousGitConfigNoSystem: string | undefined;
+
+beforeAll(async () => {
+  const directory = await createTemporaryDirectory('agent-exporter-gitconfig-');
+  const isolatedGitConfigGlobal = join(directory, 'global.gitconfig');
+  await writeFile(isolatedGitConfigGlobal, '', 'utf8');
+  previousGitConfigGlobal = process.env.GIT_CONFIG_GLOBAL;
+  previousGitConfigNoSystem = process.env.GIT_CONFIG_NOSYSTEM;
+  process.env.GIT_CONFIG_GLOBAL = isolatedGitConfigGlobal;
+  process.env.GIT_CONFIG_NOSYSTEM = '1';
+});
+
 afterAll(async () => {
+  if (previousGitConfigGlobal === undefined) {
+    delete process.env.GIT_CONFIG_GLOBAL;
+  } else {
+    process.env.GIT_CONFIG_GLOBAL = previousGitConfigGlobal;
+  }
+  if (previousGitConfigNoSystem === undefined) {
+    delete process.env.GIT_CONFIG_NOSYSTEM;
+  } else {
+    process.env.GIT_CONFIG_NOSYSTEM = previousGitConfigNoSystem;
+  }
   for (const directory of temporaryDirectories) {
     await rm(directory, {recursive: true, force: true});
   }
@@ -211,6 +281,47 @@ describe('installer', () => {
     expect(readConfiguredHooksPath(repository)).toBe(HOOKS_DIRECTORY);
   });
 
+  test('detects a custom hooks path inherited from global config', async () => {
+    const configDirectory = await createTemporaryDirectory(
+      'agent-exporter-global-config-',
+    );
+    const globalConfigPath = join(configDirectory, 'gitconfig');
+    await writeFile(
+      globalConfigPath,
+      '[core]\n\thooksPath = .global-hooks\n',
+      'utf8',
+    );
+    const currentGlobalConfig = process.env.GIT_CONFIG_GLOBAL;
+    process.env.GIT_CONFIG_GLOBAL = globalConfigPath;
+    try {
+      const repository = await createRepository();
+      expect(readConfiguredHooksPath(repository)).toBeUndefined();
+      expect(readEffectiveHooksPath(repository)).toBe('.global-hooks');
+
+      const conflict = await installHooks({rootDir: repository, env: {}});
+      expect(conflict.status).toBe('conflict');
+      expect(conflict.hooksPath).toBe('.global-hooks');
+      expect(readConfiguredHooksPath(repository)).toBeUndefined();
+
+      const forced = await installHooks({
+        rootDir: repository,
+        env: {},
+        force: true,
+      });
+      expect(forced.status).toBe('installed');
+      expect(readConfiguredHooksPath(repository)).toBe(HOOKS_DIRECTORY);
+
+      const repeat = await installHooks({rootDir: repository, env: {}});
+      expect(repeat.status).toBe('already-installed');
+    } finally {
+      if (currentGlobalConfig === undefined) {
+        delete process.env.GIT_CONFIG_GLOBAL;
+      } else {
+        process.env.GIT_CONFIG_GLOBAL = currentGlobalConfig;
+      }
+    }
+  });
+
   test('leaves linked worktrees alone unless forced', async () => {
     const repository = await createRepository();
     await commitFile(repository, 'README.md', '# Fixture\n');
@@ -297,6 +408,8 @@ describe('commit-msg hook', () => {
     'fixup! feat(cli): add export command',
     'squash! fix: handle empty database',
     'v1.4.5',
+    'v1.4.5-rc.1',
+    'v1.4.5+build.1',
   ];
   const rejected = [
     'add stuff',
@@ -304,6 +417,7 @@ describe('commit-msg hook', () => {
     'feat(cli) missing colon',
     'chore(): empty scope',
     'updated docs.',
+    'v1.4.5 update dependencies',
   ];
 
   posixTest(
@@ -358,14 +472,16 @@ describe('commit-msg hook', () => {
     const repository = await createRepository();
     const messagePath = join(repository, 'skipped.txt');
     await writeFile(messagePath, 'not conventional\n', 'utf8');
-    const result = runHook(
-      repository,
-      'commit-msg',
-      [messagePath],
-      cleanEnvironment({[SKIP_ENV_VARIABLE]: '1'}),
-    );
-    expect(result.code).toBe(0);
-    expect(result.stdout).toContain('skipped');
+    for (const value of ['1', 'yes', ' TRUE ']) {
+      const result = runHook(
+        repository,
+        'commit-msg',
+        [messagePath],
+        cleanEnvironment({[SKIP_ENV_VARIABLE]: value}),
+      );
+      expect(result.code).toBe(0);
+      expect(result.stdout).toContain('skipped');
+    }
   });
 });
 
@@ -445,14 +561,34 @@ describe('pre-commit hook', () => {
       'utf8',
     );
     git(repository, ['add', 'conflicted.txt']);
+    for (const value of ['1', 'yes', ' TRUE ']) {
+      const result = runHook(
+        repository,
+        'pre-commit',
+        [],
+        cleanEnvironment({[SKIP_ENV_VARIABLE]: value}),
+      );
+      expect(result.code).toBe(0);
+      expect(result.stdout).toContain('skipped');
+    }
+  });
+
+  posixTest('skips for truthy CI values', async () => {
+    const repository = await createRepository();
+    await writeFile(
+      join(repository, 'conflicted.txt'),
+      `${'<'.repeat(7)} HEAD\n`,
+      'utf8',
+    );
+    git(repository, ['add', 'conflicted.txt']);
     const result = runHook(
       repository,
       'pre-commit',
       [],
-      cleanEnvironment({[SKIP_ENV_VARIABLE]: '1'}),
+      cleanEnvironment({CI: ' yes '}),
     );
     expect(result.code).toBe(0);
-    expect(result.stdout).toContain('skipped');
+    expect(result.stdout).toContain('skipped (CI)');
   });
 
   posixTest('does not rewrite staged content', async () => {
@@ -468,6 +604,113 @@ describe('pre-commit hook', () => {
     );
     const staged = git(repository, ['show', ':needs-format.ts']);
     expect(staged.stdout).toBe(unformatted);
+  });
+
+  posixTest('checks the staged blob instead of the working tree', async () => {
+    const repository = await createRepository();
+    const environment = await createBunStub();
+    await writeFile(
+      join(repository, 'package.json'),
+      '{"name": "fixture", "private": true}\n',
+      'utf8',
+    );
+    const path = join(repository, 'staged.ts');
+    await writeFile(path, 'export const value = FMT_BAD;\n', 'utf8');
+    git(repository, ['add', 'package.json', 'staged.ts']);
+    await writeFile(path, 'export const value = FMT_OK;\n', 'utf8');
+
+    const result = runHook(repository, 'pre-commit', [], environment);
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toContain('formatting issues');
+    expect(result.stderr).toContain('staged.ts');
+    expect(await readFile(path, 'utf8')).toBe('export const value = FMT_OK;\n');
+    expect(git(repository, ['show', ':staged.ts']).stdout).toBe(
+      'export const value = FMT_BAD;\n',
+    );
+  });
+
+  posixTest(
+    'passes when the staged blob is valid despite working tree edits',
+    async () => {
+      const repository = await createRepository();
+      const environment = await createBunStub();
+      await writeFile(
+        join(repository, 'package.json'),
+        '{"name": "fixture", "private": true}\n',
+        'utf8',
+      );
+      const path = join(repository, 'staged.ts');
+      await writeFile(path, 'export const value = FMT_OK;\n', 'utf8');
+      git(repository, ['add', 'package.json', 'staged.ts']);
+      await writeFile(path, 'export const value = LINT_BAD;\n', 'utf8');
+
+      const result = runHook(repository, 'pre-commit', [], environment);
+      expect(result.code).toBe(0);
+    },
+  );
+
+  posixTest(
+    'fails on staged lint issues even when the working tree is fixed',
+    async () => {
+      const repository = await createRepository();
+      const environment = await createBunStub();
+      await writeFile(
+        join(repository, 'package.json'),
+        '{"name": "fixture", "private": true}\n',
+        'utf8',
+      );
+      const path = join(repository, 'staged.ts');
+      await writeFile(path, 'export const value = LINT_BAD;\n', 'utf8');
+      git(repository, ['add', 'package.json', 'staged.ts']);
+      await writeFile(path, 'export const value = 1;\n', 'utf8');
+
+      const result = runHook(repository, 'pre-commit', [], environment);
+      expect(result.code).not.toBe(0);
+      expect(result.stderr).toContain('lint issues');
+      expect(result.stderr).toContain('staged.ts');
+    },
+  );
+
+  posixTest('checks staged files deleted from the working tree', async () => {
+    const repository = await createRepository();
+    await commitFile(repository, 'removed.txt', 'clean\n');
+    await writeFile(
+      join(repository, 'removed.txt'),
+      `${'<'.repeat(7)} HEAD\n`,
+      'utf8',
+    );
+    git(repository, ['add', 'removed.txt']);
+    await rm(join(repository, 'removed.txt'));
+
+    const result = runHook(repository, 'pre-commit');
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toContain('conflict marker');
+    expect(result.stderr).toContain('removed.txt');
+  });
+
+  posixTest('allows editing the pre-commit hook itself', async () => {
+    const repository = await createRepository();
+    const hookPath = join(repository, HOOKS_DIRECTORY, 'pre-commit');
+    const original = await readFile(hookPath, 'utf8');
+    await writeFile(hookPath, `${original}# edited without secrets\n`, 'utf8');
+    git(repository, ['add', join(HOOKS_DIRECTORY, 'pre-commit')]);
+
+    const result = runHook(repository, 'pre-commit');
+    expect(result.code).toBe(0);
+  });
+
+  posixTest('honors audit:allow-secret for private key material', async () => {
+    const repository = await createRepository();
+    const header = ['-----BEGIN', ' RSA PRIVATE KEY-----'].join('');
+    await writeFile(
+      join(repository, 'allowed.pem'),
+      `${header} // audit:allow-secret\nbody\n`,
+      'utf8',
+    );
+    git(repository, ['add', 'allowed.pem']);
+
+    const result = runHook(repository, 'pre-commit');
+    expect(result.code).toBe(0);
   });
 });
 
@@ -513,14 +756,15 @@ describe('pre-push hook', () => {
 
   posixTest('skips when opt-out is requested', async () => {
     const repository = await createRepository();
-    await mkdir(join(repository, 'src'), {recursive: true});
-    const result = runHook(
-      repository,
-      'pre-push',
-      [],
-      cleanEnvironment({[SKIP_ENV_VARIABLE]: '1'}),
-    );
-    expect(result.code).toBe(0);
-    expect(result.stdout).toContain('skipped');
+    for (const value of ['1', 'yes', ' TRUE ']) {
+      const result = runHook(
+        repository,
+        'pre-push',
+        [],
+        cleanEnvironment({[SKIP_ENV_VARIABLE]: value}),
+      );
+      expect(result.code).toBe(0);
+      expect(result.stdout).toContain('skipped');
+    }
   });
 });

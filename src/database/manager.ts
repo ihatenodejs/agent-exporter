@@ -2,11 +2,14 @@ import {type Database} from 'bun:sqlite';
 
 import {aggregateMessagesByDailyUsage} from '../core/aggregator';
 import {calculateCost, type CachedModelPricing} from '../core/pricing';
+import {matchesProjectFilter} from '../core/project-utils';
 import {type UnifiedMessage, type DailyUsage} from '../core/types';
 
 interface MessageRow {
   id: string;
   session_id: string;
+  harness: string | null;
+  project: string | null;
   provider: string;
   model: string;
   input_tokens: number;
@@ -46,6 +49,15 @@ interface ModelPricingRow {
   updated_at: number;
 }
 
+const normalizeOptionalMetadata = (
+  value: string | undefined | null,
+): string | null => {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  return value.trim().length > 0 ? value : null;
+};
+
 export class DatabaseManager {
   private readonly db: Database;
 
@@ -55,16 +67,32 @@ export class DatabaseManager {
 
   insertMessage(message: UnifiedMessage): void {
     const stmt = this.db.prepare(`
-      INSERT OR REPLACE INTO messages (
-        id, session_id, provider, model, input_tokens, output_tokens,
-        reasoning_tokens, cache_creation_tokens, cache_read_tokens,
-        cost, timestamp, date
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO messages (
+        id, session_id, harness, project, provider, model, input_tokens,
+        output_tokens, reasoning_tokens, cache_creation_tokens,
+        cache_read_tokens, cost, timestamp, date
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        session_id = excluded.session_id,
+        harness = COALESCE(excluded.harness, messages.harness),
+        project = COALESCE(excluded.project, messages.project),
+        provider = excluded.provider,
+        model = excluded.model,
+        input_tokens = excluded.input_tokens,
+        output_tokens = excluded.output_tokens,
+        reasoning_tokens = excluded.reasoning_tokens,
+        cache_creation_tokens = excluded.cache_creation_tokens,
+        cache_read_tokens = excluded.cache_read_tokens,
+        cost = excluded.cost,
+        timestamp = excluded.timestamp,
+        date = excluded.date
     `);
 
     stmt.run(
       message.id,
       message.sessionId,
+      normalizeOptionalMetadata(message.harness),
+      normalizeOptionalMetadata(message.project),
       message.provider,
       message.model,
       message.inputTokens,
@@ -125,32 +153,66 @@ export class DatabaseManager {
     return deletedCount;
   }
 
+  private resolveMatchingProjects(projectFilter: string): string[] | null {
+    const trimmedFilter = projectFilter.trim();
+    if (!trimmedFilter) {
+      return null;
+    }
+
+    const rows = this.db
+      .prepare(
+        `
+        SELECT DISTINCT project
+        FROM messages
+        WHERE project IS NOT NULL AND TRIM(project) != ''
+      `,
+      )
+      .all() as {project: string}[];
+
+    return rows
+      .map((row) => row.project)
+      .filter((project) => matchesProjectFilter(project, trimmedFilter));
+  }
+
   getMessagesByDateRange(
     startDate: string,
     endDate: string,
     provider?: string,
+    project?: string,
   ): UnifiedMessage[] {
     const normalizedProvider = provider?.trim();
-    const stmt = normalizedProvider
-      ? this.db.prepare(`
+    const projectFilter = project?.trim();
+    const matchingProjects = projectFilter
+      ? this.resolveMatchingProjects(projectFilter)
+      : null;
+    if (matchingProjects?.length === 0) {
+      return [];
+    }
+
+    const conditions = ['date >= ?', 'date <= ?'];
+    const params: string[] = [startDate, endDate];
+    if (normalizedProvider) {
+      conditions.push('provider = ?');
+      params.push(normalizedProvider);
+    }
+    if (matchingProjects) {
+      conditions.push(
+        `project IN (${matchingProjects.map(() => '?').join(', ')})`,
+      );
+      params.push(...matchingProjects);
+    }
+
+    const stmt = this.db.prepare(`
       SELECT * FROM messages
-      WHERE date >= ? AND date <= ? AND provider = ?
-      ORDER BY timestamp ASC
-    `)
-      : this.db.prepare(`
-      SELECT * FROM messages
-      WHERE date >= ? AND date <= ?
+      WHERE ${conditions.join(' AND ')}
       ORDER BY timestamp ASC
     `);
-
-    const rows = (
-      normalizedProvider
-        ? stmt.all(startDate, endDate, normalizedProvider)
-        : stmt.all(startDate, endDate)
-    ) as MessageRow[];
+    const rows = stmt.all(...params) as MessageRow[];
     return rows.map((row) => ({
       id: row.id,
       sessionId: row.session_id,
+      ...(row.harness ? {harness: row.harness} : {}),
+      ...(row.project ? {project: row.project} : {}),
       provider: row.provider,
       model: row.model,
       inputTokens: row.input_tokens,
@@ -168,28 +230,49 @@ export class DatabaseManager {
     startDate: string,
     endDate: string,
     provider?: string,
+    project?: string,
   ): DailyUsage[] {
-    const messages = this.getMessagesByDateRange(startDate, endDate, provider);
+    const messages = this.getMessagesByDateRange(
+      startDate,
+      endDate,
+      provider,
+      project,
+    );
     return aggregateMessagesByDailyUsage(messages);
   }
 
   getMessageDateBounds(
     provider?: string,
+    project?: string,
   ): {earliest: string; latest: string} | null {
     const normalizedProvider = provider?.trim();
-    const row = (
-      normalizedProvider
-        ? this.db
-            .prepare(
-              'SELECT MIN(date) AS earliest, MAX(date) AS latest FROM messages WHERE provider = ?',
-            )
-            .get(normalizedProvider)
-        : this.db
-            .prepare(
-              'SELECT MIN(date) AS earliest, MAX(date) AS latest FROM messages',
-            )
-            .get()
-    ) as {earliest: string | null; latest: string | null};
+    const projectFilter = project?.trim();
+    const matchingProjects = projectFilter
+      ? this.resolveMatchingProjects(projectFilter)
+      : null;
+    if (matchingProjects?.length === 0) {
+      return null;
+    }
+
+    const conditions: string[] = [];
+    const params: string[] = [];
+    if (normalizedProvider) {
+      conditions.push('provider = ?');
+      params.push(normalizedProvider);
+    }
+    if (matchingProjects) {
+      conditions.push(
+        `project IN (${matchingProjects.map(() => '?').join(', ')})`,
+      );
+      params.push(...matchingProjects);
+    }
+    const whereClause =
+      conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const row = this.db
+      .prepare(
+        `SELECT MIN(date) AS earliest, MAX(date) AS latest FROM messages ${whereClause}`,
+      )
+      .get(...params) as {earliest: string | null; latest: string | null};
 
     if (!row.earliest || !row.latest) return null;
 

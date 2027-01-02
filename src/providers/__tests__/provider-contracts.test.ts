@@ -147,7 +147,7 @@ afterEach(() => {
 });
 
 describe('Oh My Pi contract', () => {
-  it('normalizes assistant entries and identifies the provider as oh-my-pi', async () => {
+  it('normalizes assistant entries with oh-my-pi harness and actual provider', async () => {
     const messages = await new OhMyPiAdapter(
       fixturePath('oh-my-pi', 'valid'),
     ).fetchMessages();
@@ -158,7 +158,8 @@ describe('Oh My Pi contract', () => {
     expect(providedCost).toEqual({
       id: 'omp-synthetic-msg-1',
       sessionId: 'omp-synthetic-session-1',
-      provider: 'oh-my-pi',
+      harness: 'oh-my-pi',
+      provider: 'anthropic',
       model: 'claude-sonnet-4-5',
       inputTokens: 1200,
       outputTokens: 600,
@@ -370,6 +371,7 @@ describe('OpenCode contract', () => {
     expect(assistant).toEqual({
       id: 'msg_synthetic_assistant',
       sessionId: 'ses_synthetic-1',
+      harness: 'opencode',
       provider: 'anthropic',
       model: 'claude-sonnet-4-5',
       inputTokens: 50,
@@ -565,6 +567,7 @@ describe('Codex contract', () => {
     expect(firstDay.map((entry) => entry.totalCost)).toEqual([2.25, 2.25]);
     expect(firstDay[0]).toEqual({
       date: '2024-03-05',
+      harness: 'codex',
       provider: 'codex',
       model: 'gpt-5.6-sol',
       inputTokens: 600,
@@ -579,6 +582,7 @@ describe('Codex contract', () => {
     const secondDay = entries.find((entry) => entry.date === '2024-03-06');
     expect(secondDay).toEqual({
       date: '2024-03-06',
+      harness: 'codex',
       provider: 'codex',
       model: 'gpt-4o',
       inputTokens: 300,
